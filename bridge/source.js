@@ -68,48 +68,220 @@ function isThreadAllowed(row, t, projects) {
   return true;
 }
 
-function extractReview(pullRequests, primaryPr = null) {
-  if (!Array.isArray(pullRequests) || pullRequests.length === 0) return null;
-  const candidate =
-    primaryPr ||
-    pullRequests
-      .filter(
-        (p) =>
-          p?.snapshot &&
-          typeof p.snapshot.state === 'string' &&
-          Number.isInteger(p.number) &&
-          p.number > 0,
-      )
-      .sort((a, b) => {
-        const aOpen = a.snapshot.state === 'open' ? 1 : 0;
-        const bOpen = b.snapshot.state === 'open' ? 1 : 0;
-        if (aOpen !== bOpen) return bOpen - aOpen;
-        const aStamp = a.snapshot.updatedAt || a.linkedAt || '';
-        const bStamp = b.snapshot.updatedAt || b.linkedAt || '';
-        return String(bStamp).localeCompare(String(aStamp));
-      })[0];
-  if (!candidate?.snapshot || typeof candidate.snapshot !== 'object') return null;
-  const snap = candidate.snapshot;
-  const review = {};
-  if (typeof snap.state === 'string' && snap.state.trim()) {
-    review.state = cleanLine(snap.state, 32);
+const REVIEW_STATE_MAP = new Map([
+  ['open', 'open'],
+  ['closed', 'closed'],
+  ['merged', 'merged'],
+  ['draft', 'draft'],
+]);
+
+const REVIEW_CHECKS_MAP = new Map([
+  ['passing', 'passing'],
+  ['passed', 'passing'],
+  ['success', 'passing'],
+  ['failing', 'failing'],
+  ['failed', 'failing'],
+  ['failure', 'failing'],
+  ['error', 'failing'],
+  ['pending', 'pending'],
+  ['running', 'pending'],
+  ['queued', 'pending'],
+  ['cancelled', 'cancelled'],
+  ['canceled', 'cancelled'],
+  ['neutral', 'neutral'],
+  ['skipped', 'skipped'],
+  ['unknown', 'unknown'],
+  ['none', 'none'],
+]);
+
+const REVIEW_DECISION_MAP = new Map([
+  ['approved', 'approved'],
+  ['changes_requested', 'changes_requested'],
+  ['review_required', 'review_required'],
+  ['commented', 'commented'],
+  ['dismissed', 'dismissed'],
+  ['pending', 'pending'],
+  ['none', 'none'],
+]);
+
+const REVIEW_MERGEABILITY_MAP = new Map([
+  ['mergeable', 'mergeable'],
+  ['clean', 'mergeable'],
+  ['conflicting', 'conflicting'],
+  ['conflict', 'conflicting'],
+  ['conflicts', 'conflicting'],
+  ['dirty', 'conflicting'],
+  ['unmergeable', 'conflicting'],
+  ['not_mergeable', 'conflicting'],
+  ['unknown', 'unknown'],
+]);
+
+function normalizeTokenKey(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+}
+
+function normalizeFromMap(value, map) {
+  const key = normalizeTokenKey(value);
+  return key ? (map.get(key) ?? null) : null;
+}
+
+function timestampMs(value) {
+  if (typeof value !== 'string') return 0;
+  const trimmed = value.trim();
+  if (!trimmed) return 0;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function latestTimestamp(values) {
+  let best = null;
+  let bestMs = -Infinity;
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    const ms = Date.parse(trimmed);
+    if (Number.isFinite(ms)) {
+      if (best === null || ms > bestMs) {
+        best = trimmed;
+        bestMs = ms;
+      }
+    } else if (best === null || (bestMs === -Infinity && trimmed > best)) {
+      best = trimmed;
+    }
   }
+  return best;
+}
+
+function isBeforeSince(stamp, since) {
+  if (!since) return false;
+  const stampMs = Date.parse(stamp);
+  const sinceMs = Date.parse(since);
+  if (Number.isFinite(stampMs) && Number.isFinite(sinceMs)) {
+    return stampMs < sinceMs;
+  }
+  return stamp < since;
+}
+
+function linkMatchesPr(link, ref) {
+  if (!link || typeof link !== 'object' || !ref || typeof ref !== 'object') return false;
+  if (link.number !== ref.number) return false;
+  const linkRepo = typeof link.repository === 'string' ? link.repository.trim().toLowerCase() : '';
+  const refRepo = typeof ref.repository === 'string' ? ref.repository.trim().toLowerCase() : '';
+  if (linkRepo && refRepo && linkRepo !== refRepo) return false;
+  const linkHost = typeof link.host === 'string' ? link.host.trim().toLowerCase() : '';
+  const refHost = typeof ref.host === 'string' ? ref.host.trim().toLowerCase() : '';
+  if (linkHost && refHost && linkHost !== refHost) return false;
+  return true;
+}
+
+function threadPullRequestLinks(t) {
+  const rawList = Array.isArray(t.pullRequests) ? t.pullRequests : [];
+  const visible = rawList.filter(
+    (p) =>
+      p &&
+      typeof p === 'object' &&
+      p.source !== 'stack-dismissed' &&
+      Number.isInteger(p.number) &&
+      p.number > 0,
+  );
+  const linked = t.linkedPullRequest;
+  if (
+    linked &&
+    typeof linked === 'object' &&
+    Number.isInteger(linked.number) &&
+    linked.number > 0 &&
+    !rawList.some((p) => linkMatchesPr(p, linked))
+  ) {
+    visible.push({
+      ...(typeof linked.repository === 'string' ? { repository: linked.repository } : {}),
+      ...(typeof linked.url === 'string' ? { url: linked.url } : {}),
+      number: linked.number,
+      snapshot: null,
+    });
+  }
+  return visible;
+}
+
+function primaryPrTimestampMs(pr) {
+  const snap = pr?.snapshot;
+  return Math.max(
+    timestampMs(snap?.updatedAt),
+    timestampMs(snap?.mergedAt),
+    timestampMs(snap?.closedAt),
+    timestampMs(pr?.linkedAt),
+  );
+}
+
+function selectPrimaryPr(links, threadBranch, linkedPullRequest) {
+  if (!Array.isArray(links) || links.length === 0) return null;
+  const branch = typeof threadBranch === 'string' ? threadBranch.trim() : '';
+  const candidates = links.map((link) => {
+    const snap = link.snapshot && typeof link.snapshot === 'object' ? link.snapshot : null;
+    const headBranch = typeof snap?.headBranch === 'string' ? snap.headBranch.trim() : '';
+    const state = snap ? normalizeFromMap(snap.state, REVIEW_STATE_MAP) : null;
+    return {
+      link,
+      branchMatch: branch && headBranch && headBranch === branch ? 1 : 0,
+      hasSnapshot: snap ? 1 : 0,
+      timeMs: primaryPrTimestampMs(link),
+      isOpen: state === 'open' ? 1 : 0,
+      syncedMs: timestampMs(snap?.syncedAt),
+      isLinked: linkedPullRequest && linkMatchesPr(link, linkedPullRequest) ? 1 : 0,
+      number: link.number,
+    };
+  });
+  candidates.sort((a, b) => {
+    if (a.branchMatch !== b.branchMatch) return b.branchMatch - a.branchMatch;
+    if (a.hasSnapshot !== b.hasSnapshot) return b.hasSnapshot - a.hasSnapshot;
+    if (a.timeMs !== b.timeMs) return b.timeMs - a.timeMs;
+    if (a.isOpen !== b.isOpen) return b.isOpen - a.isOpen;
+    if (a.syncedMs !== b.syncedMs) return b.syncedMs - a.syncedMs;
+    if (a.isLinked !== b.isLinked) return b.isLinked - a.isLinked;
+    return b.number - a.number;
+  });
+  return candidates[0].link;
+}
+
+function isPrReady(pr) {
+  const snap = pr?.snapshot;
+  if (!snap || typeof snap !== 'object') return false;
+  if (normalizeFromMap(snap.state, REVIEW_STATE_MAP) !== 'open') return false;
+  if (snap.isDraft === true) return false;
+  if (normalizeFromMap(snap.checksState, REVIEW_CHECKS_MAP) !== 'passing') return false;
+  if (normalizeFromMap(snap.mergeability, REVIEW_MERGEABILITY_MAP) === 'conflicting') return false;
+  return true;
+}
+
+function extractReviewFromLink(candidate) {
+  if (!candidate || typeof candidate !== 'object') return null;
+  const review = {};
   if (Number.isInteger(candidate.number) && candidate.number > 0) {
     review.number = candidate.number;
   }
-  if (typeof snap.checksState === 'string' && snap.checksState.trim()) {
-    review.checks = cleanLine(snap.checksState, 32);
-  }
-  for (const field of ['changedFiles', 'additions', 'deletions']) {
-    if (Number.isInteger(snap[field]) && snap[field] >= 0) {
-      review[field] = snap[field];
+  const snap = candidate.snapshot && typeof candidate.snapshot === 'object' ? candidate.snapshot : null;
+  if (snap) {
+    const state = normalizeFromMap(snap.state, REVIEW_STATE_MAP);
+    if (state) review.state = state;
+    if (typeof snap.isDraft === 'boolean') review.isDraft = snap.isDraft;
+    const checks = normalizeFromMap(snap.checksState, REVIEW_CHECKS_MAP);
+    if (checks) review.checks = checks;
+    const mergeability = normalizeFromMap(snap.mergeability, REVIEW_MERGEABILITY_MAP);
+    if (mergeability) review.mergeability = mergeability;
+    for (const field of ['changedFiles', 'additions', 'deletions']) {
+      if (Number.isInteger(snap[field]) && snap[field] >= 0) {
+        review[field] = snap[field];
+      }
     }
-  }
-  if (typeof snap.reviewDecision === 'string' && snap.reviewDecision.trim()) {
-    review.reviewDecision = cleanLine(snap.reviewDecision, 64);
+    const reviewDecision = normalizeFromMap(snap.reviewDecision, REVIEW_DECISION_MAP);
+    if (reviewDecision) review.reviewDecision = reviewDecision;
   }
   const unresolved =
-    Number.isInteger(snap.unresolvedComments) && snap.unresolvedComments >= 0
+    snap && Number.isInteger(snap.unresolvedComments) && snap.unresolvedComments >= 0
       ? snap.unresolvedComments
       : Number.isInteger(candidate.unresolvedComments) && candidate.unresolvedComments >= 0
         ? candidate.unresolvedComments
@@ -205,16 +377,21 @@ function loadPendingUserInputs(stmts, threadId, latestRun, pendingRows) {
   return entries;
 }
 
-export function snapshot(db, cfg, since, threadId = null) {
+export function snapshot(db, cfg, since, threadId = null, watchedThreads = []) {
   const projects = projectAllowlist(cfg);
   const threads = db
     .prepare(
       `SELECT t.thread_id,t.title,t.payload_json,p.title project
  FROM ${prefix}threads t JOIN projection_projects p ON t.project_id=p.project_id
- WHERE ${threadId ? 't.thread_id=?' : `(t.updated_at>=? OR t.thread_id IN (SELECT thread_id FROM ${prefix}runtime_requests WHERE status='pending' AND kind='user_input'))`}
+ WHERE ${
+   threadId
+     ? 't.thread_id=?'
+     : `(t.updated_at>=? OR t.thread_id IN (SELECT thread_id FROM ${prefix}runtime_requests WHERE status='pending' AND kind='user_input')
+        OR t.thread_id IN (SELECT value FROM json_each(?)))`
+ }
  AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL`,
     )
-    .all(threadId || since);
+    .all(...(threadId ? [threadId] : [since, JSON.stringify(watchedThreads)]));
   const stmts = makeStatements(db);
   const events = [];
   for (const row of threads) {
@@ -254,21 +431,26 @@ export function snapshot(db, cfg, since, threadId = null) {
     if (hasNonInputPending || hasBlockingQuestion) continue;
     if (!['completed', 'failed'].includes(run.status)) continue;
 
-    const pr = t.pullRequests?.find(
-      (p) => p.snapshot?.state === 'open' && !p.snapshot.isDraft && p.snapshot.checksState === 'passing',
-    );
+    const links = threadPullRequestLinks(t);
+    const primary = selectPrimaryPr(links, t.branch, t.linkedPullRequest);
+    const pr = isPrReady(primary) ? primary : null;
     const status = run.status === 'failed' ? 'error' : pr ? 'pr_ready' : 'turn_completed';
-    const review = status === 'error' ? null : extractReview(t.pullRequests, pr);
-    const linked = review && t.pullRequests?.find((p) => p.number === review.number);
+    const review = extractReviewFromLink(primary);
+    // A PR refresh must not promote an old failed turn as a new task error.
+    const linked = status !== 'error' && review ? primary : null;
     let revision = run.run_id;
-    const stamp = [run.completed_at, linked?.snapshot?.updatedAt, linked?.linkedAt]
-      .filter(Boolean)
-      .sort()
-      .at(-1);
+    const stamp = latestTimestamp([
+      run.completed_at,
+      linked?.snapshot?.updatedAt,
+      linked?.snapshot?.mergedAt,
+      linked?.snapshot?.closedAt,
+      linked?.snapshot?.syncedAt,
+      linked?.linkedAt,
+    ]);
     if (status === 'pr_ready') {
       revision += ':' + pr.number;
     }
-    if (!stamp || (!threadId && stamp < since)) continue;
+    if (!stamp || (!threadId && isBeforeSince(stamp, since))) continue;
 
     const summary =
       stmts.last.get(run.run_id)?.text ||
@@ -277,8 +459,8 @@ export function snapshot(db, cfg, since, threadId = null) {
     // A merge changes a PR card into a completed turn. Only the same run may be settled.
     const mergedKeys =
       threadId && status === 'turn_completed'
-        ? (t.pullRequests || [])
-            .filter((p) => p.snapshot?.state === 'merged')
+        ? links
+            .filter((p) => normalizeFromMap(p.snapshot?.state, REVIEW_STATE_MAP) === 'merged')
             .map((p) => keyFor(cfg.T3_ENVIRONMENT, id, 'pr_ready', run.run_id + ':' + p.number))
         : [];
     events.push({
@@ -296,7 +478,28 @@ export function snapshot(db, cfg, since, threadId = null) {
       ...(review ? { review } : {}),
     });
   }
-  return events.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  return events.sort(
+    (a, b) =>
+      timestampMs(b.created_at) - timestampMs(a.created_at) || b.created_at.localeCompare(a.created_at),
+  );
+}
+
+export function latestReview(db, cfg, threadId) {
+  if (typeof threadId !== 'string' || !threadId) return null;
+  const projects = projectAllowlist(cfg);
+  const row = db
+    .prepare(
+      `SELECT t.thread_id,t.payload_json,p.title project
+ FROM ${prefix}threads t JOIN projection_projects p ON t.project_id=p.project_id
+ WHERE t.thread_id=?
+ AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL`,
+    )
+    .get(threadId);
+  if (!row) return null;
+  const t = parseJson(row.payload_json);
+  if (!t || !isThreadAllowed(row, t, projects)) return null;
+  const primary = selectPrimaryPr(threadPullRequestLinks(t), t.branch, t.linkedPullRequest);
+  return extractReviewFromLink(primary);
 }
 
 export function pendingKeys(db, cfg) {

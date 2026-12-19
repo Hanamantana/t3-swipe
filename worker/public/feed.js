@@ -1,3 +1,4 @@
+import { guidance, prState, recoveryKind } from './attention.js';
 import { webLink, isT3Link } from './thread-links.js';
 import { mountDecision } from './decisions.js';
 import { localize, language, t } from './i18n.js';
@@ -265,6 +266,10 @@ function createIcon(name, size = 20) {
     svg.append(createSvgElement('path', {d:'M12 5v9M12 19h.01'}));
   } else if (name === 'left' || name === 'right') {
     svg.append(createSvgElement('path', {d:name==='left'?'M20 12H4m7-7-7 7 7 7':'M4 12h16m-7-7 7 7-7 7'}));
+  } else if (name === 'review') {
+    svg.append(createSvgElement('path',{d:'M2 12Q12 -3 22 12Q12 27 2 12Z'}),createSvgElement('circle',{cx:12,cy:12,r:3}));
+  } else if (name === 'info') {
+    svg.append(createSvgElement('circle',{cx:12,cy:12,r:9}),createSvgElement('path',{d:'M12 11v5M12 8h.01'}));
   } else if (name === 'edit') {
     svg.append(createSvgElement('path', {d:'M4 20h4L20 8l-4-4L4 16zM13 7l4 4'}));
   } else if (name === 'comment') {
@@ -521,7 +526,8 @@ function normalizePriority(raw) {
     typeof raw.confidence === 'number' && Number.isFinite(raw.confidence) ? raw.confidence : null;
   const reason =
     typeof raw.reason === 'string' && Object.hasOwn(PRIORITY_REASONS, raw.reason) ? raw.reason : null;
-  return { score, source, confidence, reason };
+  return { score, source, confidence, reason, nextAction: raw.nextAction,
+    actionConfidence: Number.isFinite(raw.actionConfidence) ? raw.actionConfidence : 0 };
 }
 
 function normalizeEvent(raw) {
@@ -542,6 +548,7 @@ function normalizeEvent(raw) {
     created_at: typeof raw?.created_at === 'string' ? raw.created_at : '',
     subtitle: typeof raw?.subtitle === 'string' ? raw.subtitle : '',
     decisionKind: raw?.decision_kind,
+    recovery: raw?.recovery || null,
     interaction: raw?.interaction || null,
     review: raw?.review || null,
     priority: normalizePriority(raw?.priority),
@@ -707,7 +714,7 @@ function updateEmptyState() {
 
 function updateDeliveryMark(ref, event, delivery) {
   const kind = state.sessionDecisions.get(event.id)?.kind || event.decisionKind;
-  const key = delivery && delivery + '/' + kind;
+  const key = delivery && delivery + '/' + kind + '/' + recoveryKind(event);
   if (key === ref.deliveryKey) return;
   ref.deliveryKey = key;
   ref.deliveryMark?.remove();
@@ -725,7 +732,9 @@ function updateDeliveryMark(ref, event, delivery) {
     failed: 'warning',
     uncertain: 'unknown',
   }[delivery];
-  const label = delivery === 'delivered' && kind === 'approve' ? t('settled') : DELIVERY_META[delivery].label;
+  const label = delivery === 'delivered' && kind === 'approve' ? t('settled')
+    : delivery === 'failed' ? t(({approve:'settleFailed',comment:'messageFailed',answer:'answerFailed'})[kind]||'failed')
+    : DELIVERY_META[delivery].label;
   const mark = document.createElement('div');
   mark.className = 'delivery-mark';
   mark.setAttribute('role', 'img');
@@ -736,6 +745,11 @@ function updateDeliveryMark(ref, event, delivery) {
   if (['failed', 'uncertain', 'dry_run'].includes(delivery)) {
     const caption = document.createElement('span');
     caption.textContent = label;
+    if (recoveryKind(event)) {
+      const hint=document.createElement('small');
+      hint.textContent=t('help_'+recoveryKind(event));
+      caption.append(hint);
+    }
     mark.append(caption);
   }
   ref.gestureLayer.dataset.delivery = delivery;
@@ -750,6 +764,8 @@ function reviewLine(review) {
   const label = x=>labels[String(x).toLowerCase()] || String(x).replaceAll('_',' ').toLowerCase();
   const parts=[];
   if (review.number) parts.push(`PR #${review.number} ${review.state ? label(review.state) : ''}`);
+  if (review.state==='open' && review.mergeability==='conflicting') parts.push(t('mergeConflict'));
+  if (review.isDraft) parts.push(t('pr_draft'));
   if (review.checks) parts.push('CI '+label(review.checks));
   if (review.changedFiles!=null) parts.push(language==='ru' ? `${review.changedFiles} ${pluralRu(review.changedFiles,'файл','файла','файлов')}` : `${review.changedFiles} file${review.changedFiles===1?'':'s'}`);
   if (review.additions!=null && review.deletions!=null) parts.push(`+${review.additions} −${review.deletions}`);
@@ -759,8 +775,104 @@ function reviewLine(review) {
   return el;
 }
 
+const actionIcons = {
+  conflict:'alert',changes:'edit',ciFailed:'alert',ciRunning:'clock',error:'alert',
+  reply:'comment',answer:'reply',review:'review',fix:'alert',none:'check',
+  wait:'clock',info:'info',unknown:'review',
+};
+
+function updateGuidance(ref,event) {
+  const cue=guidance(event);
+  if (ref.cue!==cue) {
+    ref.cue=cue;
+    ref.guidanceEl.dataset.cue=cue;
+    ref.guidanceEl.replaceChildren(createIcon(actionIcons[cue],17),document.createTextNode(t('action_'+cue)));
+  }
+  const pr=event.review;
+  ref.prEl.hidden=!pr?.number;
+  if (pr?.number) {
+    const state=prState(pr);
+    ref.prEl.dataset.state=state;
+    ref.prEl.textContent='PR #'+pr.number+' '+t('pr_'+state);
+  }
+}
+
+function showDetails(event) {
+  dom.readerTitle.textContent=event.title;
+  const meta=document.createElement('p');
+  meta.className='detail-meta';
+  const status=event.interaction?.type==='info' ? t('notification') : STATUS_META[event.status].label;
+  meta.textContent=[event.project,event.branch,status,formatRelativeTime(event.created_at)].filter(Boolean).join(' · ');
+  const details=document.createElement('div');
+  details.className='detail-facts';
+  details.append(meta);
+  if(event.review)details.append(reviewLine(event.review));
+  if(event.priority){
+    const p=event.priority;
+    const priority=document.createElement('span');
+    priority.className='priority-meta';
+    priority.dataset.reason=p.reason||'';
+    const reason=p.reason ? t(PRIORITY_REASONS[p.reason]) : '';
+    priority.textContent=[String(p.score),reason].filter(Boolean).join(' · ');
+    const source=p.source==='decisions'?'Google Decisions':p.source==='chat'?'Chat API':t('rules');
+    const line=document.createElement('div');
+    line.append(t('priorityScore')+' ',priority,' · '+source);
+    details.append(line);
+  }
+  const body=document.createElement('div');
+  renderMarkdown(body,event.summary);
+  dom.readerContent.replaceChildren(details,body);
+  dom.reader.showModal();
+  dom.reader.scrollTop=0;
+}
+
+async function recoverDelivery(event,operation) {
+  if (!event?.recovery?.attempt || state.inFlightIds.has(event.id)) return;
+  if (operation==='retry' && (event.delivery!=='failed' || !event.recovery.canRetry))return;
+  const ref=state.cardRefs.get(event.id);
+  if(!ref)return;
+  state.inFlightIds.add(event.id);
+  updateCardContent(ref,event);
+  try {
+    const res=await fetch('/api/actions/recover',{
+      method:'POST',headers:buildAuthHeaders({'Content-Type':'application/json'}),
+      redirect:'error',credentials:'same-origin',
+      body:JSON.stringify({operation,attempt:event.recovery.attempt,event_id:event.id})
+    });
+    if (!res.ok) {
+      if(res.status===409) await loadEvents({isRefresh:true,quiet:true});
+      throw Error();
+    }
+    const result=await res.json();
+    event.delivery=result.delivery;
+    event.recovery=null;
+    state.sessionDecisions.delete(event.id);
+    if (operation==='dismiss') state.hiddenCompletedIds.add(event.id);
+    announce(t(operation==='retry'?'queued':'hidden'));
+  } catch {
+    showToast(t('recoveryFailed'),'error');
+  } finally {
+    state.inFlightIds.delete(event.id);
+    reconcileFeed();
+  }
+}
+
+function updateRecovery(ref,event) {
+  const problem=recoveryKind(event);
+  ref.recoveryDock.hidden=!problem;
+  ref.actionDock.hidden=!!problem;
+  if (!problem) return;
+  const busy=state.inFlightIds.has(event.id);
+  ref.hideBtn.disabled=busy;
+  ref.retryBtn.disabled=busy;
+  ref.retryBtn.hidden=problem!=='failed' || !event.recovery?.canRetry;
+  ref.retryBtn.textContent=t(({approve:'retrySettle',comment:'retryMessage',answer:'retryAnswer'})[event.decisionKind]||'retry');
+  ref.checkLink.hidden=!event.url || !ref.retryBtn.hidden;
+  if(event.url)ref.checkLink.href=event.url;
+  ref.skipCueLabel.textContent=t('hideCard');
+}
+
 function updateCardContent(ref, event) {
-  const statusMeta = STATUS_META[event.status];
   const delivery = getEffectiveDelivery(event);
   const isLocked = state.inFlightIds.has(event.id) || (delivery !== null && LOCKED_DELIVERIES.has(delivery));
   const isQuestion = event.status === 'pending_question';
@@ -768,47 +880,8 @@ function updateCardContent(ref, event) {
 
   ref.root.dataset.status = event.status;
   ref.root.setAttribute('aria-label', event.title);
-  ref.statusBadge.dataset.status = event.status;
   const info=event.interaction?.type==='info';
-  ref.statusLabel.textContent = info ? t('notification') : event.interaction?.type==='review' ? t('review') : statusMeta.label;
-  ref.projectEl.textContent = event.project;
-
-  if (event.branch) {
-    ref.branchEl.hidden = false;
-    ref.branchEl.textContent = event.branch;
-  } else {
-    ref.branchEl.hidden = true;
-    ref.branchEl.textContent = '';
-  }
-
-  if (event.priority) {
-    const reasonLabel = event.priority.reason ? t(PRIORITY_REASONS[event.priority.reason]) : '';
-    ref.priorityEl.hidden = false;
-    ref.priorityEl.dataset.reason = event.priority.reason || '';
-    ref.priorityEl.textContent = reasonLabel
-      ? `${event.priority.score} \u00b7 ${reasonLabel}`
-      : String(event.priority.score);
-    ref.priorityEl.setAttribute(
-      'aria-label',
-      [`${t('priorityScore')} ${event.priority.score}`, reasonLabel].filter(Boolean).join(', '),
-    );
-    const tipParts = [];
-    if (event.priority.source) tipParts.push(event.priority.source);
-    if (event.priority.confidence !== null) {
-      const pct = event.priority.confidence <= 1
-        ? Math.round(event.priority.confidence * 100)
-        : Math.round(event.priority.confidence);
-      tipParts.push(`${pct}%`);
-    }
-    if (tipParts.length) ref.priorityEl.title = tipParts.join(' \u00b7 ');
-    else ref.priorityEl.removeAttribute('title');
-  } else {
-    ref.priorityEl.hidden = true;
-    ref.priorityEl.textContent = '';
-    delete ref.priorityEl.dataset.reason;
-    ref.priorityEl.removeAttribute('aria-label');
-    ref.priorityEl.removeAttribute('title');
-  }
+  updateGuidance(ref,event);
 
   ref.titleEl.textContent = event.title;
   ref.summaryEl.hidden = !event.summary || event.interaction?.source==='native';
@@ -820,7 +893,6 @@ function updateCardContent(ref, event) {
     ref.summaryEl.dataset.short = String(Boolean(event.subtitle));
     const clipped = ref.summaryEl.scrollHeight > ref.summaryEl.clientHeight + 1;
     ref.summaryEl.classList.toggle('clipped', clipped);
-    ref.readMore.hidden = !clipped && !event.subtitle;
   }
 
   if (event.historyCount > 0) {
@@ -840,10 +912,7 @@ function updateCardContent(ref, event) {
     ref.linkEl.hidden = true;
     ref.linkEl.removeAttribute('href');
   }
-  ref.linkRow.hidden = Boolean(event.interaction && !event.url && !event.summary && !event.historyCount);
 
-  ref.timeEl.textContent = formatRelativeTime(event.created_at);
-  ref.timeEl.dateTime = event.created_at || '';
 
   // Refresh swipe reveal cue text
   ref.approveCueLabel.textContent = isQuestion ? t('reply') : isError ? t('comment') : t('settle');
@@ -939,13 +1008,13 @@ function updateCardContent(ref, event) {
     ref.primaryIcon = newIcon;
     ref.primaryIconName = nextIcon;
   }
+  updateRecovery(ref,event);
 }
 
 const summaryObserver = new ResizeObserver((entries) => {
   for (const { target } of entries) {
     const clipped = target.scrollHeight > target.clientHeight + 1;
     target.classList.toggle('clipped', clipped);
-    target.parentElement.querySelector('.read-more').hidden = !clipped && target.dataset.short !== 'true';
     for (const link of target.querySelectorAll('a')) {
       link.tabIndex = link.offsetTop + link.offsetHeight > target.clientHeight ? -1 : 0;
     }
@@ -1010,25 +1079,13 @@ function buildCardElement(event) {
   const contentEl = document.createElement('div');
   contentEl.className = 'card-content';
 
-  const metaRow = document.createElement('div');
-  metaRow.className = 'card-meta-row';
-
-  const statusBadge = document.createElement('span');
-  statusBadge.className = 'status-badge';
-  statusBadge.dataset.status = event.status;
-  const statusLabel = document.createElement('span');
-  statusBadge.append(statusLabel);
-
-  const projectEl = document.createElement('span');
-  projectEl.className = 'meta-project';
-
-  const branchEl = document.createElement('span');
-  branchEl.className = 'meta-branch';
-
-  const location = document.createElement('span');
-  location.className = 'card-location';
-  location.append(projectEl, branchEl);
-  metaRow.append(statusBadge, location);
+  const headline = document.createElement('div');
+  headline.className='card-headline';
+  const guidanceEl=document.createElement('span');
+  guidanceEl.className='owner-action';
+  const prEl=document.createElement('span');
+  prEl.className='pr-state';
+  headline.append(guidanceEl,prEl);
 
   const titleEl = document.createElement('h2');
   titleEl.className = 'card-title';
@@ -1047,25 +1104,13 @@ function buildCardElement(event) {
   linkText.textContent = t('thread');
   linkEl.append(linkText);
 
-  const timeEl = document.createElement('time');
-  timeEl.className = 'card-time';
-
-  const priorityEl = document.createElement('span');
-  priorityEl.className = 'priority-meta';
-  priorityEl.hidden = true;
-
   const readMore = document.createElement('button');
   readMore.type = 'button';
   readMore.className = 'read-more';
-  readMore.textContent = t('readMore');
-  readMore.hidden = true;
-  readMore.addEventListener('click', () => {
-    const current = getEventById(event.id);
-    if (!current) return;
-    dom.readerTitle.textContent = current.title;
-    renderMarkdown(dom.readerContent, current.summary);
-    dom.reader.showModal();
-    dom.reader.scrollTop = 0;
+  readMore.textContent=t('details');
+  readMore.addEventListener('click',()=>{
+    const current=getEventById(event.id);
+    if(current)showDetails(current);
   });
 
   const historyBtn = document.createElement('button');
@@ -1078,7 +1123,7 @@ function buildCardElement(event) {
   });
 
   linkRow.append(readMore, historyBtn, linkEl);
-  metaRow.append(priorityEl, timeEl);
+
   summaryObserver.observe(summaryEl);
 
   const actionDock = document.createElement('div');
@@ -1119,12 +1164,24 @@ function buildCardElement(event) {
 
   actionDock.append(skipBtn, laterBtn, commentBtn, primaryBtn);
 
-  contentEl.append(titleEl, summaryEl);
-  if (event.review) contentEl.append(reviewLine(event.review));
-  contentEl.append(metaRow,linkRow);
-  if (event.interaction && !event.url && !event.summary) linkRow.hidden=true;
+  const recoveryDock=document.createElement('div');
+  recoveryDock.className='recovery-dock';
+  const hideBtn=document.createElement('button');
+  hideBtn.type='button';
+  hideBtn.textContent=t('hideCard');
+  hideBtn.dataset.recover='dismiss';
+  hideBtn.addEventListener('click',()=>recoverDelivery(getEventById(event.id),'dismiss'));
+  const retryBtn=document.createElement('button');
+  retryBtn.type='button';
+  retryBtn.dataset.recover='retry';
+  retryBtn.addEventListener('click',()=>recoverDelivery(getEventById(event.id),'retry'));
+  const checkLink=document.createElement('a');
+  checkLink.textContent=t('checkInT3');
+  checkLink.rel='noopener noreferrer';
+  recoveryDock.append(hideBtn,retryBtn,checkLink);
+  contentEl.append(headline,titleEl,summaryEl,linkRow);
   gestureLayer.append(contentEl);
-  root.append(gestureLayer, actionDock);
+  root.append(gestureLayer,actionDock,recoveryDock);
 
   const ref = {
     root,
@@ -1133,18 +1190,14 @@ function buildCardElement(event) {
     mediaEl: null,
     currentMediaUrl: undefined,
     contentEl,
-    statusBadge,
-    statusLabel,
-    projectEl,
-    branchEl,
+    guidanceEl, prEl, recoveryDock, hideBtn, retryBtn, checkLink, actionDock,
     titleEl,
     summaryEl,
     readMore,
     historyBtn,
     linkRow,
     linkEl,
-    priorityEl,
-    timeEl,
+
     approveCueLabel,
     skipCueLabel,
     deliveryMark: null,
@@ -1249,8 +1302,9 @@ function attachHorizontalGesture(ref, eventId) {
 
     const event = getEventById(eventId);
     const delivery = event ? getEffectiveDelivery(event) : null;
+    const canHide = event?.recovery?.attempt && recoveryKind(event) && moveX < 0;
     const isBlocked =
-      !event || state.inFlightIds.has(eventId) || (delivery !== null && LOCKED_DELIVERIES.has(delivery));
+      !event || state.inFlightIds.has(eventId) || (!canHide && delivery !== null && LOCKED_DELIVERIES.has(delivery));
 
     // Gentle resistance when already decided
     dx = isBlocked ? moveX * 0.22 : moveX;
@@ -1276,8 +1330,9 @@ function attachHorizontalGesture(ref, eventId) {
 
     const event = getEventById(eventId);
     const delivery = event ? getEffectiveDelivery(event) : null;
+    const canHide = event?.recovery?.attempt && recoveryKind(event) && finalDx < 0;
     const isBlocked =
-      !event || state.inFlightIds.has(eventId) || (delivery !== null && LOCKED_DELIVERIES.has(delivery));
+      !event || state.inFlightIds.has(eventId) || (!canHide && delivery !== null && LOCKED_DELIVERIES.has(delivery));
     const threshold = Math.min(104, ref.root.clientWidth * 0.27);
 
     if (isBlocked || Math.abs(finalDx) < threshold) {
@@ -1438,6 +1493,7 @@ function advanceAfterCompleted(eventId) {
 async function handleAction(event, kind, text, { animateDirection = null, answer } = {}) {
   const existingDelivery = getEffectiveDelivery(event);
   if (state.inFlightIds.has(event.id)) return false;
+  if (recoveryKind(event) && kind==='skip') return recoverDelivery(event,'dismiss');
   if (existingDelivery && LOCKED_DELIVERIES.has(existingDelivery)) {
     showToast(`${t('alreadyReviewed')}: ${DELIVERY_META[existingDelivery].label}`, 'warning');
     return false;
@@ -1703,6 +1759,7 @@ function updateCommentSubmitState() {
 }
 
 function openCommentSheet(event, { requireAnswer = false } = {}) {
+  if (getEffectiveDelivery(event)) return;
   if (event.interaction) {
     state.cardRefs.get(event.id)?.decision?.open();
     return;

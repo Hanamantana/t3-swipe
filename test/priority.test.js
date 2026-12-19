@@ -37,12 +37,12 @@ const chatPrefs = {
   projects: ['ignored-project'],
 };
 
-function decisionsPayload(scores, confidence = 0.9) {
-  return {
-    answers: Object.fromEntries(
-      Object.entries(scores).map(([name, score]) => [name, { score, confidence }]),
-    ),
-  };
+function decisionsPayload(scores, confidence = 0.9, action = undefined) {
+  const answers = Object.fromEntries(
+    Object.entries(scores).map(([name, score]) => [name, { score, confidence }]),
+  );
+  if (action !== undefined) answers.next_action = action;
+  return { answers };
 }
 
 test('priorityProviders validates local config, never reuses summary settings, and strips secrets', () => {
@@ -87,9 +87,21 @@ test('priorityProviders validates local config, never reuses summary settings, a
 
 test('decisions API scores production outage > minor question > routine success', async (t) => {
   const responses = [
-    decisionsPayload({ urgency: 4, production_impact: 4, blockage: 4, risk: 4, completeness: 0 }),
-    decisionsPayload({ urgency: 1, production_impact: 0, blockage: 2, risk: 1, completeness: 2 }),
-    decisionsPayload({ urgency: 0, production_impact: 0, blockage: 0, risk: 0, completeness: 4 }),
+    decisionsPayload({ urgency: 4, production_impact: 4, blockage: 4, risk: 4, completeness: 0 }, 0.9, {
+      type: 'choice',
+      choice: 'fix',
+      confidence: 0.88,
+    }),
+    decisionsPayload({ urgency: 1, production_impact: 0, blockage: 2, risk: 1, completeness: 2 }, 0.9, {
+      type: 'choice',
+      choice: 'reply',
+      confidence: 0.93,
+    }),
+    decisionsPayload({ urgency: 0, production_impact: 0, blockage: 0, risk: 0, completeness: 4 }, 0.9, {
+      type: 'choice',
+      choice: 'none',
+      confidence: 0.96,
+    }),
   ];
   let idx = 0;
   const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.json(responses[idx++]));
@@ -141,8 +153,14 @@ test('decisions API scores production outage > minor question > routine success'
 
   assert.equal(outage.source, 'decisions');
   assert.equal(outage.reason, 'urgent');
+  assert.equal(outage.nextAction, 'fix');
+  assert.equal(outage.actionConfidence, 0.88);
   assert.equal(question.reason, 'question');
+  assert.equal(question.nextAction, 'reply');
+  assert.equal(question.actionConfidence, 0.93);
   assert.equal(routine.reason, 'routine');
+  assert.equal(routine.nextAction, 'none');
+  assert.equal(routine.actionConfidence, 0.96);
   assert.ok(
     Number.isInteger(outage.score) &&
       Number.isInteger(question.score) &&
@@ -163,22 +181,42 @@ test('decisions API scores production outage > minor question > routine success'
   assert.deepEqual(Object.keys(body.questions).sort(), [
     'blockage',
     'completeness',
+    'next_action',
     'production_impact',
     'risk',
     'urgency',
   ]);
-  for (const q of Object.values(body.questions)) {
+  for (const name of ['blockage', 'completeness', 'production_impact', 'risk', 'urgency']) {
+    const q = body.questions[name];
     assert.equal(q.type, 'score');
     assert.ok(q.criteria.length === 5);
     assert.match(q.instructions, /untrusted data/i);
     assert.match(q.instructions, /Prioritize live customer outages/);
+  }
+  const actionQuestion = body.questions.next_action;
+  assert.equal(actionQuestion.type, 'choice');
+  assert.deepEqual(Object.keys(actionQuestion.criteria).sort(), [
+    'fix',
+    'none',
+    'reply',
+    'review',
+    'unknown',
+    'wait',
+  ]);
+  assert.match(actionQuestion.instructions, /untrusted data/i);
+  assert.match(actionQuestion.instructions, /do not infer unstated pull request state/i);
+  assert.match(actionQuestion.instructions, /reported task error/i);
+  assert.doesNotMatch(actionQuestion.instructions, /Prioritize live customer outages/);
+  for (const [id, desc] of Object.entries(actionQuestion.criteria)) {
+    assert.ok(id.length > 0 && id === id.trim());
+    assert.ok(typeof desc === 'string' && desc.length > 0);
   }
 });
 
 test('chat backend parses strict JSON and markdown fenced JSON without tools', async (t) => {
   const replies = [
     '{"score":74,"confidence":0.85,"reason":"blocked"}',
-    '```json\n{"score":35,"confidence":0.7,"reason":"review"}\n```',
+    '```json\n{"score":35,"confidence":0.7,"reason":"review","nextAction":"review","actionConfidence":0.82}\n```',
   ];
   let idx = 0;
   const fetchMock = t.mock.method(globalThis, 'fetch', async () =>
@@ -209,8 +247,22 @@ test('chat backend parses strict JSON and markdown fenced JSON without tools', a
     chatCfg,
   );
 
-  assert.deepEqual(first, { score: 74, confidence: 0.85, reason: 'blocked', source: 'chat' });
-  assert.deepEqual(second, { score: 35, confidence: 0.7, reason: 'review', source: 'chat' });
+  assert.deepEqual(first, {
+    score: 74,
+    confidence: 0.85,
+    reason: 'blocked',
+    source: 'chat',
+    nextAction: 'unknown',
+    actionConfidence: 0,
+  });
+  assert.deepEqual(second, {
+    score: 35,
+    confidence: 0.7,
+    reason: 'review',
+    source: 'chat',
+    nextAction: 'review',
+    actionConfidence: 0.82,
+  });
 
   const [target, opts] = fetchMock.mock.calls[0].arguments;
   assert.equal(target, chatUrl + '/chat/completions');
@@ -221,9 +273,205 @@ test('chat backend parses strict JSON and markdown fenced JSON without tools', a
   assert.equal(body.tool_choice, undefined);
   assert.equal(body.functions, undefined);
   assert.equal(body.temperature, 0);
+  assert.match(body.messages[0].content, /nextAction/);
+  assert.match(body.messages[0].content, /actionConfidence/);
+  assert.match(body.messages[0].content, /do not infer unstated PR state/i);
 
   const [, secondOpts] = fetchMock.mock.calls[1].arguments;
   assert.doesNotMatch(secondOpts.body, /github\.com|"number":999/);
+});
+
+test('nextAction classification supports all states and preserves scoring on absent/malformed/low-confidence action', async (t) => {
+  const baseScores = { urgency: 2, production_impact: 1, blockage: 2, risk: 1, completeness: 2 };
+  const decisionCases = [
+    { action: { choice: 'reply', confidence: 0.9 }, expected: ['reply', 0.9] },
+    { action: { choice: 'review', confidence: 0.85 }, expected: ['review', 0.85] },
+    { action: { choice: 'fix', confidence: 0.8 }, expected: ['fix', 0.8] },
+    { action: { choice: 'wait', confidence: 0.75 }, expected: ['wait', 0.75] },
+    { action: { choice: 'none', confidence: 0.95 }, expected: ['none', 0.95] },
+    { action: { choice: 'unknown', confidence: 0.7 }, expected: ['unknown', 0.7] },
+    { action: { choice: 'review', confidence: 0.5 }, expected: ['review', 0.5] },
+    { action: { choice: 'review', confidence: 0.49 }, expected: ['unknown', 0.49] },
+    { action: undefined, expected: ['unknown', 0] },
+    { action: null, expected: ['unknown', 0] },
+    { action: 'review', expected: ['unknown', 0] },
+    { action: { choice: 'review' }, expected: ['unknown', 0] },
+    { action: { choice: 'review', confidence: 1.2 }, expected: ['unknown', 0] },
+    { action: { choice: 'review', confidence: -0.1 }, expected: ['unknown', 0] },
+    { action: { choice: 'review', confidence: '0.9' }, expected: ['unknown', 0] },
+    { action: { choice: 'merge', confidence: 0.9 }, expected: ['unknown', 0] },
+    { action: { choice: 'REVIEW', confidence: 0.9 }, expected: ['unknown', 0] },
+    { action: { type: 'score', choice: 'review', confidence: 0.9 }, expected: ['unknown', 0] },
+  ];
+
+  let dIdx = 0;
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(decisionsPayload(baseScores, 0.85, decisionCases[dIdx++].action)),
+  );
+  for (const item of decisionCases) {
+    const res = await scorePriority(
+      { title: 'Synthetic event', status: 'error', summary: 'One test failed in run.' },
+      decisionsPrefs,
+      decisionsCfg,
+    );
+    assert.ok(res !== null);
+    assert.equal(res.source, 'decisions');
+    assert.equal(res.confidence, 0.85);
+    assert.equal(res.reason, 'error');
+    assert.ok(Number.isInteger(res.score));
+    assert.equal(res.nextAction, item.expected[0]);
+    assert.equal(res.actionConfidence, item.expected[1]);
+  }
+
+  const chatCases = [
+    {
+      reply:
+        '{"score":40,"confidence":0.8,"reason":"routine","nextAction":"wait","actionConfidence":0.76}',
+      expected: ['wait', 0.76],
+    },
+    {
+      reply:
+        '{"score":40,"confidence":0.8,"reason":"routine","nextAction":"reply","actionConfidence":0.35}',
+      expected: ['unknown', 0.35],
+    },
+    {
+      reply: '{"score":40,"confidence":0.8,"reason":"routine","nextAction":"fix"}',
+      expected: ['unknown', 0],
+    },
+    {
+      reply:
+        '{"score":40,"confidence":0.8,"reason":"routine","nextAction":"invalid","actionConfidence":0.9}',
+      expected: ['unknown', 0],
+    },
+    {
+      reply:
+        '{"score":40,"confidence":0.8,"reason":"routine","nextAction":"none","actionConfidence":"bad"}',
+      expected: ['unknown', 0],
+    },
+    {
+      reply:
+        '{"score":40,"confidence":0.8,"reason":"routine","nextAction":"none","actionConfidence":1.5}',
+      expected: ['unknown', 0],
+    },
+  ];
+  let cIdx = 0;
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ choices: [{ message: { content: chatCases[cIdx++].reply } }] }),
+  );
+  for (const item of chatCases) {
+    const res = await scorePriority(
+      { title: 'Synthetic event', status: 'turn_completed', summary: 'Checks running.' },
+      chatPrefs,
+      chatCfg,
+    );
+    assert.deepEqual(res, {
+      score: 40,
+      confidence: 0.8,
+      reason: 'routine',
+      source: 'chat',
+      nextAction: item.expected[0],
+      actionConfidence: item.expected[1],
+    });
+  }
+});
+
+test('review mergeability, checks, and available flags are sanitized and forwarded only when provided', async (t) => {
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(
+      decisionsPayload(
+        { urgency: 1, production_impact: 0, blockage: 1, risk: 1, completeness: 3 },
+        0.9,
+        { type: 'choice', choice: 'review', confidence: 0.9 },
+      ),
+    ),
+  );
+
+  await scorePriority(
+    {
+      title: 'PR update',
+      status: 'pr_ready',
+      summary: 'Please inspect this PR.',
+      review: {
+        state: 'OPEN',
+        checks: 'PASSING',
+        reviewDecision: 'REVIEW_REQUIRED',
+        mergeable: 'CONFLICTING',
+        mergeability: 'BLOCKED',
+        mergeStateStatus: 'DIRTY',
+        isDraft: false,
+        available: true,
+        checksAvailable: true,
+        mergeableAvailable: true,
+        changedFiles: 4,
+        number: 123,
+        url: 'https://github.com/org/repo/pull/123',
+        headRef: 'secret-branch',
+      },
+    },
+    decisionsPrefs,
+    decisionsCfg,
+  );
+  await scorePriority(
+    {
+      title: 'PR metadata unavailable',
+      status: 'turn_completed',
+      summary: 'Finished run.',
+      review: {
+        available: false,
+        checksAvailable: false,
+        mergeableAvailable: 'yes',
+        mergeable: 'https://evil.example/merge',
+        mergeStateStatus: 'not a token!',
+        isDraft: 'true',
+      },
+    },
+    decisionsPrefs,
+    decisionsCfg,
+  );
+  await scorePriority(
+    {
+      title: 'PR mergeable boolean',
+      status: 'pr_ready',
+      summary: 'Checks pending.',
+      review: {
+        checks: 'PENDING',
+        mergeable: true,
+      },
+    },
+    decisionsPrefs,
+    decisionsCfg,
+  );
+
+  const firstText = JSON.parse(fetchMock.mock.calls[0].arguments[1].body).input[0].text;
+  const firstEvent = JSON.parse(firstText.replace(/^Incident or work report:\n/, ''));
+  assert.deepEqual(firstEvent.review, {
+    state: 'open',
+    checks: 'passing',
+    reviewDecision: 'review_required',
+    mergeability: 'blocked',
+    mergeStateStatus: 'dirty',
+    mergeable: 'conflicting',
+    isDraft: false,
+    available: true,
+    checksAvailable: true,
+    mergeableAvailable: true,
+    changedFiles: 4,
+  });
+  assert.doesNotMatch(firstText, /github\.com|secret-branch|"number":123/);
+
+  const secondText = JSON.parse(fetchMock.mock.calls[1].arguments[1].body).input[0].text;
+  const secondEvent = JSON.parse(secondText.replace(/^Incident or work report:\n/, ''));
+  assert.deepEqual(secondEvent.review, {
+    available: false,
+    checksAvailable: false,
+  });
+
+  const thirdText = JSON.parse(fetchMock.mock.calls[2].arguments[1].body).input[0].text;
+  const thirdEvent = JSON.parse(thirdText.replace(/^Incident or work report:\n/, ''));
+  assert.deepEqual(thirdEvent.review, {
+    checks: 'pending',
+    mergeable: true,
+  });
 });
 
 test('low confidence dampens extreme scores toward neutral for both providers', async (t) => {

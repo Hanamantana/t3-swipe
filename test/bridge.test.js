@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { cleanSummary, snapshot } from '../bridge/source.js';
+import { cleanSummary, latestReview, snapshot } from '../bridge/source.js';
 import { deliver, journal } from '../bridge/delivery.js';
 
 const config = { PROJECTS: 'Example', DRY_RUN: 'false', T3_ENVIRONMENT: 'demo' };
@@ -317,7 +317,12 @@ test('event.review attaches only available PR metadata on completed and pr_ready
   );
   const [prEvent] = snapshot(db, config, '');
   assert.equal(prEvent.status, 'pr_ready');
-  assert.deepEqual(prEvent.review, { state: 'open', number: 42, checks: 'passing' });
+  assert.deepEqual(prEvent.review, {
+    number: 42,
+    state: 'open',
+    isDraft: false,
+    checks: 'passing',
+  });
 
   // Full PR snapshot including counts and optional unresolvedComments.
   db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
@@ -330,6 +335,7 @@ test('event.review attaches only available PR metadata on completed and pr_ready
             state: 'open',
             isDraft: false,
             checksState: 'passing',
+            mergeability: 'mergeable',
             changedFiles: 5,
             additions: 120,
             deletions: 30,
@@ -341,9 +347,11 @@ test('event.review attaches only available PR metadata on completed and pr_ready
     }),
   );
   assert.deepEqual(snapshot(db, config, '')[0].review, {
-    state: 'open',
     number: 42,
+    state: 'open',
+    isDraft: false,
     checks: 'passing',
+    mergeability: 'mergeable',
     changedFiles: 5,
     additions: 120,
     deletions: 30,
@@ -374,8 +382,9 @@ test('event.review attaches only available PR metadata on completed and pr_ready
   const [doneEvent] = snapshot(db, config, '');
   assert.equal(doneEvent.status, 'turn_completed');
   assert.deepEqual(doneEvent.review, {
-    state: 'merged',
     number: 42,
+    state: 'merged',
+    isDraft: false,
     checks: 'passing',
     changedFiles: 5,
     additions: 120,
@@ -383,10 +392,513 @@ test('event.review attaches only available PR metadata on completed and pr_ready
     reviewDecision: 'approved',
   });
   assert.equal('unresolvedComments' in doneEvent.review, false);
+  assert.equal('mergeability' in doneEvent.review, false);
 
-  // Error cards omit event.review.
+  // Omitted optional fields stay absent instead of being fabricated.
+  db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
+    JSON.stringify({
+      branch: 'feat/review',
+      pullRequests: [
+        {
+          number: 42,
+          snapshot: {
+            state: 'open',
+            checksState: 'passing',
+          },
+        },
+      ],
+    }),
+  );
+  const [minimalEvent] = snapshot(db, config, '');
+  assert.equal(minimalEvent.status, 'pr_ready');
+  assert.deepEqual(minimalEvent.review, { number: 42, state: 'open', checks: 'passing' });
+  assert.equal('isDraft' in minimalEvent.review, false);
+  assert.equal('mergeability' in minimalEvent.review, false);
+
+  // A turn failure does not erase the separately known PR state.
   db.exec("UPDATE orchestration_v2_projection_runs SET status='failed'");
-  assert.equal(snapshot(db, config, '')[0].review, undefined);
+  assert.deepEqual(snapshot(db, config, '')[0].review, minimalEvent.review);
+});
+
+test('PR state normalization accepts actual T3 spellings without hallucinating missing fields', () => {
+  const db = source();
+  const setPayload = (payload) =>
+    db
+      .prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?')
+      .run(JSON.stringify(payload));
+
+  // Real T3 hyphenated reviewDecision + conflicting mergeability blocks pr_ready.
+  setPayload({
+    branch: 'feat/t3',
+    pullRequests: [
+      {
+        number: 7,
+        snapshot: {
+          state: 'open',
+          title: 'Secret title https://example.com',
+          headBranch: 'feat/t3',
+          baseBranch: 'main',
+          isDraft: false,
+          checksState: 'passing',
+          reviewDecision: 'changes-requested',
+          mergeability: 'conflicting',
+          updatedAt: '2026-01-01T00:00:00Z',
+          syncedAt: '2026-01-01T00:01:00Z',
+        },
+      },
+    ],
+  });
+  let [e] = snapshot(db, config, '');
+  assert.equal(e.status, 'turn_completed');
+  assert.deepEqual(e.review, {
+    number: 7,
+    state: 'open',
+    isDraft: false,
+    checks: 'passing',
+    mergeability: 'conflicting',
+    reviewDecision: 'changes_requested',
+  });
+
+  // Draft PR + review-required + unknown mergeability.
+  setPayload({
+    branch: 'feat/t3',
+    pullRequests: [
+      {
+        number: 8,
+        snapshot: {
+          state: 'OPEN',
+          isDraft: true,
+          checksState: 'PENDING',
+          reviewDecision: 'review-required',
+          mergeability: 'UNKNOWN',
+        },
+      },
+    ],
+  });
+  [e] = snapshot(db, config, '');
+  assert.equal(e.status, 'turn_completed');
+  assert.deepEqual(e.review, {
+    number: 8,
+    state: 'open',
+    isDraft: true,
+    checks: 'pending',
+    mergeability: 'unknown',
+    reviewDecision: 'review_required',
+  });
+
+  // Unknown mergeability on an open, non-draft, passing PR stays eligible for pr_ready.
+  setPayload({
+    branch: 'feat/t3',
+    pullRequests: [
+      {
+        number: 9,
+        snapshot: {
+          state: 'open',
+          isDraft: false,
+          checksState: 'passing',
+          mergeability: 'unknown',
+        },
+      },
+    ],
+  });
+  [e] = snapshot(db, config, '');
+  assert.equal(e.status, 'pr_ready');
+  assert.equal(e.review.mergeability, 'unknown');
+
+  // Closed, merged, and unknown/garbage values normalize or drop without fabrication.
+  setPayload({
+    branch: 'feat/t3',
+    pullRequests: [
+      {
+        number: 10,
+        snapshot: {
+          state: 'closed',
+          isDraft: 'nope',
+          checksState: 'weird-state',
+          reviewDecision: 'not-a-decision',
+          mergeability: 'not-a-mergeability',
+          changedFiles: -1,
+          additions: 1.5,
+          deletions: null,
+        },
+      },
+    ],
+  });
+  [e] = snapshot(db, config, '');
+  assert.equal(e.status, 'turn_completed');
+  assert.deepEqual(e.review, { number: 10, state: 'closed' });
+
+  // Synonyms from upper-cased/common forge spellings normalize cleanly.
+  setPayload({
+    branch: 'feat/t3',
+    pullRequests: [
+      {
+        number: 11,
+        snapshot: {
+          state: 'OPEN',
+          isDraft: false,
+          checksState: 'FAILURE',
+          reviewDecision: 'CHANGES_REQUESTED',
+          mergeability: 'not-mergeable',
+        },
+      },
+    ],
+  });
+  [e] = snapshot(db, config, '');
+  assert.equal(e.status, 'turn_completed');
+  assert.deepEqual(e.review, {
+    number: 11,
+    state: 'open',
+    isDraft: false,
+    checks: 'failing',
+    mergeability: 'conflicting',
+    reviewDecision: 'changes_requested',
+  });
+});
+
+test('primary PR prefers matching thread branch and latest timestamp, handles linkedPullRequest, and preserves merge settle fallback', () => {
+  const db = source();
+  const setPayload = (payload) =>
+    db
+      .prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?')
+      .run(JSON.stringify(payload));
+
+  // Unrelated older green PR must not hijack thread branch's failing PR.
+  setPayload({
+    branch: 'feat/current',
+    pullRequests: [
+      {
+        number: 1,
+        snapshot: {
+          state: 'open',
+          headBranch: 'feat/unrelated',
+          isDraft: false,
+          checksState: 'passing',
+          mergeability: 'mergeable',
+          updatedAt: '2026-01-01T00:00:00Z',
+          syncedAt: '2026-01-10T00:05:00Z',
+        },
+      },
+      {
+        number: 2,
+        snapshot: {
+          state: 'open',
+          headBranch: 'feat/current',
+          isDraft: false,
+          checksState: 'failing',
+          mergeability: 'conflicting',
+          updatedAt: '2026-01-02T00:00:00Z',
+          syncedAt: '2026-01-10T00:00:00Z',
+        },
+      },
+    ],
+  });
+  let [e] = snapshot(db, config, '');
+  assert.equal(e.status, 'turn_completed');
+  assert.equal(e.review.number, 2);
+  assert.equal(e.review.checks, 'failing');
+  assert.equal(e.review.mergeability, 'conflicting');
+
+  // Matching merged PR must not be eclipsed by an unrelated older green PR.
+  setPayload({
+    branch: 'feat/current',
+    pullRequests: [
+      {
+        number: 1,
+        snapshot: {
+          state: 'open',
+          headBranch: 'feat/other',
+          isDraft: false,
+          checksState: 'passing',
+          updatedAt: '2026-01-01T00:00:00Z',
+        },
+      },
+      {
+        number: 3,
+        snapshot: {
+          state: 'merged',
+          headBranch: 'feat/current',
+          isDraft: false,
+          checksState: 'passing',
+          updatedAt: '2026-01-05T00:00:00Z',
+        },
+      },
+    ],
+  });
+  [e] = snapshot(db, config, '');
+  assert.equal(e.status, 'turn_completed');
+  assert.equal(e.review.number, 3);
+  assert.equal(e.review.state, 'merged');
+
+  // Without headBranch, prefer latest semantic updatedAt over unrelated older green (even with newer syncedAt on older PR).
+  setPayload({
+    branch: 'feat/current',
+    pullRequests: [
+      {
+        number: 10,
+        snapshot: {
+          state: 'open',
+          isDraft: false,
+          checksState: 'passing',
+          updatedAt: '2026-01-01T00:00:00Z',
+          syncedAt: '2026-01-20T00:00:00Z',
+        },
+      },
+      {
+        number: 20,
+        snapshot: {
+          state: 'open',
+          isDraft: false,
+          checksState: 'passing',
+          mergeability: 'conflicting',
+          updatedAt: '2026-01-05T00:00:00Z',
+          syncedAt: '2026-01-19T00:00:00Z',
+        },
+      },
+    ],
+  });
+  [e] = snapshot(db, config, '');
+  assert.equal(e.status, 'turn_completed');
+  assert.equal(e.review.number, 20);
+  assert.equal(e.review.mergeability, 'conflicting');
+
+  // linkedPullRequest fallback when pullRequests is absent: only number, no hallucinated state/checks.
+  setPayload({
+    branch: 'feat/legacy',
+    linkedPullRequest: {
+      projectId: '1',
+      repository: 'org/repo',
+      number: 55,
+      url: 'https://github.com/org/repo/pull/55',
+    },
+  });
+  [e] = snapshot(db, config, '');
+  assert.equal(e.status, 'turn_completed');
+  assert.deepEqual(e.review, { number: 55 });
+
+  // linkedPullRequest when pullRequests is empty still surfaces number without hallucinating.
+  setPayload({
+    branch: 'feat/legacy',
+    pullRequests: [],
+    linkedPullRequest: {
+      projectId: '1',
+      repository: 'org/repo',
+      number: 56,
+      url: 'https://github.com/org/repo/pull/56',
+    },
+  });
+  [e] = snapshot(db, config, '');
+  assert.equal(e.status, 'turn_completed');
+  assert.deepEqual(e.review, { number: 56 });
+
+  // stack-dismissed tombstone is respected and not re-added from linkedPullRequest.
+  setPayload({
+    branch: 'feat/dismissed',
+    pullRequests: [
+      {
+        repository: 'org/repo',
+        number: 57,
+        source: 'stack-dismissed',
+        snapshot: { state: 'open', isDraft: false, checksState: 'passing' },
+      },
+    ],
+    linkedPullRequest: {
+      projectId: '1',
+      repository: 'org/repo',
+      number: 57,
+      url: 'https://github.com/org/repo/pull/57',
+    },
+  });
+  [e] = snapshot(db, config, '');
+  assert.equal(e.status, 'turn_completed');
+  assert.equal(e.review, undefined);
+
+  // Same-run merge settle fallback (mergedKeys) preserved for threadId reads, ignoring stack-dismissed.
+  setPayload({
+    branch: 'feat/open',
+    pullRequests: [
+      {
+        number: 77,
+        snapshot: { state: 'open', isDraft: false, checksState: 'passing', mergeability: 'mergeable' },
+      },
+    ],
+  });
+  const prKey77 = snapshot(db, config, '', 'demo')[0].dedupe_key;
+  setPayload({
+    branch: 'feat/open',
+    pullRequests: [
+      { number: 77, snapshot: { state: 'MERGED', isDraft: false, checksState: 'passing' } },
+      {
+        number: 78,
+        source: 'stack-dismissed',
+        snapshot: { state: 'merged', isDraft: false, checksState: 'passing' },
+      },
+    ],
+  });
+  const [merged] = snapshot(db, config, '', 'demo');
+  assert.equal(merged.status, 'turn_completed');
+  assert.deepEqual(merged.mergedKeys, [prKey77]);
+});
+
+test('snapshot emits PR snapshot changes without thread updated_at bump and keeps dedupe_key stable', () => {
+  const db = source();
+  const baseKey = snapshot(db, config, '')[0].dedupe_key;
+
+  // Thread updated_at and run completed_at remain on Jan 1.
+  db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
+    JSON.stringify({
+      branch: 'topic',
+      pullRequests: [
+        {
+          number: 99,
+          linkedAt: '2026-01-01T00:00:00Z',
+          snapshot: {
+            state: 'open',
+            headBranch: 'topic',
+            isDraft: false,
+            checksState: 'pending',
+            updatedAt: '2026-01-01T00:00:00Z',
+            syncedAt: '2026-01-01T00:00:00Z',
+          },
+        },
+      ],
+    }),
+  );
+  // Stale snapshot older than `since` is not emitted.
+  assert.equal(snapshot(db, config, '2026-01-02T00:00:00Z', null, ['demo']).length, 0);
+
+  // Synced PR change (without changing t.updated_at or snapshot.updatedAt) is picked up via syncedAt.
+  db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
+    JSON.stringify({
+      branch: 'topic',
+      pullRequests: [
+        {
+          number: 99,
+          linkedAt: '2026-01-01T00:00:00Z',
+          snapshot: {
+            state: 'open',
+            headBranch: 'topic',
+            isDraft: false,
+            checksState: 'failing',
+            reviewDecision: 'changes-requested',
+            mergeability: 'conflicting',
+            updatedAt: '2026-01-01T00:00:00Z',
+            syncedAt: '2026-01-03T00:05:00Z',
+          },
+        },
+      ],
+    }),
+  );
+  const events = snapshot(db, config, '2026-01-02T00:00:00Z', null, ['demo']);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].dedupe_key, baseKey);
+  assert.equal(events[0].created_at, '2026-01-03T00:05:00Z');
+  assert.deepEqual(events[0].review, {
+    number: 99,
+    state: 'open',
+    isDraft: false,
+    checks: 'failing',
+    mergeability: 'conflicting',
+    reviewDecision: 'changes_requested',
+  });
+
+  // Timezone-aware comparison: +03:00 representing an earlier instant than since is filtered out.
+  db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
+    JSON.stringify({
+      branch: 'topic',
+      pullRequests: [
+        {
+          number: 99,
+          linkedAt: '2026-01-01T00:00:00Z',
+          snapshot: {
+            state: 'open',
+            headBranch: 'topic',
+            isDraft: false,
+            checksState: 'failing',
+            updatedAt: '2026-01-01T00:00:00Z',
+            syncedAt: '2026-01-02T02:00:00+03:00',
+          },
+        },
+      ],
+    }),
+  );
+  assert.equal(snapshot(db, config, '2026-01-02T00:00:00Z', null, ['demo']).length, 0);
+
+  // Error cards do not bump created_at from a later PR sync.
+  db.exec("UPDATE orchestration_v2_projection_runs SET status='failed'");
+  db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
+    JSON.stringify({
+      branch: 'topic',
+      pullRequests: [
+        {
+          number: 99,
+          snapshot: {
+            state: 'open',
+            headBranch: 'topic',
+            isDraft: false,
+            checksState: 'failing',
+            syncedAt: '2026-01-03T00:05:00Z',
+          },
+        },
+      ],
+    }),
+  );
+  assert.equal(snapshot(db, config, '2026-01-02T00:00:00Z', null, ['demo']).length, 0);
+  const [err] = snapshot(db, config, '');
+  assert.equal(err.status, 'error');
+  assert.equal(err.created_at, '2026-01-01T00:00:00Z');
+  assert.equal(err.review.checks, 'failing');
+});
+
+test('latestReview returns sanitized PR metadata regardless of run status and enforces access filters', () => {
+  const db = source();
+  db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
+    JSON.stringify({
+      branch: 'topic',
+      pullRequests: [
+        {
+          number: 101,
+          url: 'https://github.com/org/repo/pull/101',
+          snapshot: {
+            state: 'open',
+            title: 'Should not leak',
+            headBranch: 'topic',
+            isDraft: false,
+            checksState: 'failing',
+            reviewDecision: 'changes-requested',
+            mergeability: 'conflicting',
+          },
+        },
+      ],
+    }),
+  );
+  // Available even when run is running or failed.
+  db.exec("UPDATE orchestration_v2_projection_runs SET status='running'");
+  assert.deepEqual(latestReview(db, config, 'demo'), {
+    number: 101,
+    state: 'open',
+    isDraft: false,
+    checks: 'failing',
+    mergeability: 'conflicting',
+    reviewDecision: 'changes_requested',
+  });
+  db.exec("UPDATE orchestration_v2_projection_runs SET status='failed'");
+  assert.equal(latestReview(db, config, 'demo').number, 101);
+
+  // Enforces project allowlist, subagent exclusion, archive/delete, and missing thread.
+  assert.equal(latestReview(db, { ...config, PROJECTS: 'Other' }, 'demo'), null);
+  assert.equal(latestReview(db, config, 'missing'), null);
+  assert.equal(latestReview(db, config, ''), null);
+  db.exec("UPDATE orchestration_v2_projection_threads SET archived_at='2026-01-02T00:00:00Z'");
+  assert.equal(latestReview(db, config, 'demo'), null);
+  db.exec('UPDATE orchestration_v2_projection_threads SET archived_at=NULL');
+  db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
+    JSON.stringify({
+      lineage: { relationshipToParent: 'subagent' },
+      linkedPullRequest: { number: 102, repository: 'org/repo', url: 'https://example.com/102' },
+    }),
+  );
+  assert.equal(latestReview(db, config, 'demo'), null);
 });
 
 test('pendingKeys matches emitted pending user_input keys and excludes permission tools', async () => {

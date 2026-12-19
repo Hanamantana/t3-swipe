@@ -108,7 +108,15 @@ export async function receive(call, state, db, cfg, outbox) {
   for (const action of actions) {
     const delivery =
       action.source === 'mcp' ? resolveMcp(action, outbox) : await deliver(action, state, db, cfg);
-    await call('actions/' + encodeURIComponent(action.id) + '/ack', JSON.stringify({ delivery }));
+    // No local receipt means preflight rejected a missing or changed target.
+    const stale =
+      delivery === 'failed' &&
+      action.source !== 'mcp' &&
+      !state.prepare('SELECT 1 FROM receipts WHERE id=?').get(action.id);
+    await call(
+      'actions/' + encodeURIComponent(action.id) + '/ack',
+      JSON.stringify({ delivery, reason: stale ? 'stale' : undefined }),
+    );
     console.log('Decision:', delivery);
   }
   return settings;
@@ -148,7 +156,18 @@ async function run(cfg) {
       }
       const since = state.prepare('SELECT since FROM cursor WHERE id=1').get()?.since || initial;
       const next = new Date(Date.now() - 60000).toISOString();
-      const events = snapshot(db, cfg, since);
+      // T3 can sync PRs without advancing thread.updated_at. Watch the last
+      // 150 published threads by ID instead of parsing every workspace thread.
+      const watched = state
+        .prepare('SELECT thread FROM sent GROUP BY thread ORDER BY max(rowid) DESC LIMIT 150')
+        .all();
+      const events = snapshot(
+        db,
+        cfg,
+        since,
+        null,
+        watched.map((row) => row.thread),
+      );
       const pending = events.filter((e) => e.interaction?.source === 'native');
       const sync = JSON.stringify({ keys: pending.map((e) => e.dedupe_key).sort() });
       if (lastPending !== sync) {

@@ -517,7 +517,9 @@ try {
   assert.deepEqual(sent[3].answer.answers[0].indices, [1]);
   assert.equal(sent[3].answer.comment, 'Please increase contrast');
   await page.click('#mode-all');
-  assert.match(await page.textContent('.review-line'), /PR #42.*7 files/);
+  await byId('pr').locator('.read-more').click();
+  assert.match(await page.textContent('#reader-content .review-line'), /PR #42.*7 files/);
+  await page.click('#reader-close');
   await byId('info').locator('[data-control="primary"]').click();
   await byId('info').locator('.delivery-mark').waitFor();
   assert.deepEqual(
@@ -585,8 +587,13 @@ try {
   });
 
   await refresh();
-  assert.equal(await byId('smart-1').locator('.priority-meta').textContent(), '92 \u00b7 Urgent');
-  assert.equal(await byId('smart-2').locator('.priority-meta').textContent(), '64 \u00b7 Review');
+  const checkPriority = async (id, label) => {
+    await byId(id).locator('.read-more').click();
+    assert.equal(await page.textContent('#reader-content .priority-meta'), label);
+    await page.click('#reader-close');
+  };
+  await checkPriority('smart-1', '92 · Urgent');
+  assert.ok((await byId('smart-2').locator('.priority-meta').count()) === 0);
   assert.equal(await byId('smart-1').locator('.history-btn').textContent(), 'History (2)');
   assert.ok(await byId('smart-2').locator('.history-btn').isHidden());
   await page.setViewportSize({ width: 320, height: 568 });
@@ -697,8 +704,8 @@ try {
   );
   // Position stays anchored on smart-2 after save+reload.
   await at(1);
-  assert.equal(await byId('smart-1').locator('.priority-meta').textContent(), '98 \u00b7 Blocked');
-  assert.equal(await byId('smart-2').locator('.priority-meta').textContent(), '52 \u00b7 Routine');
+  assert.ok((await byId('smart-1').locator('.priority-meta').count()) === 0);
+  await checkPriority('smart-2', '52 · Routine');
   assert.equal(await byId('smart-1').locator('.card-summary').textContent(), 'Updated urgent summary.');
 
   // Graceful handling when no summary or priority providers are configured.
@@ -731,8 +738,113 @@ try {
   assert.equal(lastSettingsPost.enabled, false);
   assert.equal(lastSettingsPost.priority.enabled, false);
   assert.equal(lastSettingsPost.grouping, true);
-  await byId('smart-1').locator('.priority-meta').waitFor({ state: 'hidden' });
+  await byId('smart-2').locator('.read-more').click();
+  assert.equal(await page.locator('#reader-content .priority-meta').count(), 0);
+  await page.click('#reader-close');
   console.log('Smart Priority, Smart Grouping history, Smart Summary and boost settings OK');
+  const attempt = crypto.randomUUID();
+  const recoveryCalls = [];
+  await page.route('**/api/actions/recover', (route) => {
+    const data = route.request().postDataJSON();
+    recoveryCalls.push(data);
+    const item = smartEvents.find((e) => e.id === data.event_id);
+    if (item) {
+      item.delivery = data.operation === 'retry' ? 'queued' : 'skipped';
+      item.recovery = null;
+    }
+    return route.fulfill({ json: { delivery: item.delivery } });
+  });
+  const baseCard = {
+    ...card,
+    title: 'Navigation update',
+    summary: 'The local fix is ready. Push the changes to restart checks.',
+    status: 'turn_completed',
+    project: 'Example',
+    branch: 'topic/navigation',
+    review: {
+      number: 18,
+      state: 'open',
+      mergeability: 'conflicting',
+      changedFiles: 78,
+      additions: 3298,
+      deletions: 1222,
+    },
+    priority: {
+      score: 47,
+      source: 'decisions',
+      confidence: 0.8,
+      reason: 'blocked',
+      nextAction: 'fix',
+      actionConfidence: 0.92,
+    },
+  };
+  smartEvents = [
+    { ...baseCard, id: 'action' },
+    {
+      ...baseCard,
+      id: 'recovery',
+      decision_kind: 'approve',
+      delivery: 'failed',
+      recovery: { attempt, canRetry: true, stale: false },
+      review: { number: 5, state: 'open', checks: 'pending' },
+      summary: 'Build is running.',
+    },
+    {
+      ...baseCard,
+      id: 'uncertain',
+      delivery: 'uncertain',
+      decision_kind: 'comment',
+      recovery: { attempt, canRetry: false, stale: false },
+    },
+  ];
+  await refresh();
+  await byId('action').locator('.card-media.is-loaded').waitFor();
+  const settleFrame = async () =>
+    page.evaluate(() => Promise.allSettled(document.getAnimations().map((a) => a.finished)));
+  await page.setViewportSize({ width: 440, height: 956 });
+  await page.locator('#feed').evaluate((el) => (el.scrollTop = 0));
+  await at(0);
+  await settleFrame();
+  assert.equal(await byId('action').locator('.owner-action').textContent(), 'Resolve conflict');
+  assert.equal(await byId('action').locator('.pr-state').textContent(), 'PR #18 open');
+  assert.doesNotMatch(await byId('action').innerText(), /3298|topic\/navigation|47 ·|Completed/);
+  await shot('conflict');
+  await byId('action').locator('.read-more').click();
+  assert.match(await page.textContent('#reader-content'), /topic\/navigation/);
+  assert.match(await page.textContent('#reader-content'), /3298/);
+  assert.match(await page.textContent('#reader-content'), /47 · Blocked/);
+  await settleFrame();
+  await shot('details');
+  await page.click('#reader-close');
+  smartEvents[0] = {
+    ...baseCard,
+    id: 'action',
+    summary: 'The navigation update has shipped.',
+    priority: { ...baseCard.priority, nextAction: 'none' },
+    review: { number: 18, state: 'merged' },
+  };
+  await refresh();
+  assert.equal(await byId('action').locator('.owner-action').textContent(), 'No action needed');
+  assert.equal(await byId('action').locator('.pr-state').textContent(), 'PR #18 merged');
+  await shot('merged');
+  await page.keyboard.press('ArrowDown');
+  await at(1);
+  await settleFrame();
+  const broken = byId('recovery');
+  assert.ok(await broken.locator('[data-recover=retry]').isVisible());
+  assert.equal(await broken.locator('.owner-action').textContent(), 'Waiting for CI');
+  await shot('failed');
+  await broken.locator('[data-recover=retry]').click();
+  await broken.locator('[data-delivery="queued"]').waitFor();
+  assert.deepEqual(recoveryCalls, [{ event_id: 'recovery', attempt, operation: 'retry' }]);
+  await page.keyboard.press('ArrowDown');
+  await at(2);
+  assert.ok(await byId('uncertain').locator('[data-recover=retry]').isHidden());
+  await byId('uncertain').locator('[data-recover=dismiss]').click();
+  await byId('uncertain').waitFor({ state: 'detached' });
+  assert.equal(recoveryCalls[1].operation, 'dismiss');
+  assert.equal(sent.length, 5);
+  console.log('PR and action cues, metadata in Details and recovery controls OK');
 } finally {
   await b.close();
 }

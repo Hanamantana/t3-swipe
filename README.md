@@ -33,6 +33,14 @@ Use the same dedicated `STATE_DIR` for the MCP process and bridge. Set a separat
 
 For upgrades, run `npm ci`, `npm run migrate`, `npm run deploy` and restart the bridge.
 
+## Reading a card
+
+The next step is on the left. The right side shows the linked PR state from the latest T3 snapshot. A completed turn alone does not imply a merged PR. Open **Details** for the branch, priority, checks, diff statistics and the original excerpt.
+
+With Smart Priority enabled, the model also classifies whether you should reply, review, act or wait. Low-confidence suggestions fall back to checking the result. PR and CI facts come from T3. Suggestions never trigger a command.
+
+Dismiss a failed delivery to remove it without sending anything. Retry is available only for confirmed failures on current cards. It resends the original action after the bridge checks the target again. For unconfirmed attempts, check the thread first. Automatic retries are disabled.
+
 ## Language
 
 The interface supports English and Russian. Choose **Settings → Language** (**English** or **Русский**); on first visit it follows the browser language, and the preference is stored locally on the device. Agent content (titles, summaries, and questions) stays in its original language.
@@ -179,7 +187,7 @@ Restart the bridge after changing these variables. In Settings, choose a provide
 
 ### Smart Grouping
 
-The latest ordinary update for each exact thread URL stays in the feed. Open **History** to read older events. Open questions, MCP cards, queued decisions and failed or unconfirmed deliveries remain separate. Toggle grouping off to restore the full list. Grouping is on by default and requires no model.
+The latest ordinary update for each exact thread URL stays in the feed. Open **History** to read older events. Open questions, MCP cards, queued decisions and unconfirmed deliveries remain separate. A confirmed failure moves into history when the thread receives a newer update. Toggle grouping off to restore the full list. Grouping is on by default and requires no model.
 
 ### Smart Priority
 
@@ -187,7 +195,7 @@ The latest ordinary update for each exact thread URL stays in the feed. Open **H
 2. Optionally configure a separate OpenAI-compatible provider with `PRIORITY_API_URL`, `PRIORITY_API_KEY` and `PRIORITY_MODEL`. Switching providers requires a deliberate selection.
 3. Restart the bridge. Under **Settings → Smart priority**, select an endpoint and model, then enter your criteria. `PRIORITY_ENABLED=true` sets the initial preference before the first saved choice. All keys stay on the bridge.
 
-Google grades urgency, production impact, blocked work, risk and completeness. Cards display a ranking score from 0 to 100 and a short reason. Scores are relative priorities, not probabilities. Questions start at 50 plus half their model score, and errors have a floor of 35. Questions gain one point every three hours up to 20, errors every six hours up to 10. Projects can gain or lose up to 20 points. Status and recency break ties. Queued and completed decisions remain at the end. A score never triggers an action.
+Google grades urgency, production impact, blocked work, risk and completeness. Open **Details** to see the ranking score from 0 to 100 and a short reason. Scores are relative priorities, not probabilities. Questions start at 50 plus half their model score, and errors have a floor of 35. Questions gain one point every three hours up to 20, errors every six hours up to 10. Projects can gain or lose up to 20 points. Status and recency break ties. Queued and completed decisions remain at the end. A score never triggers an action.
 
 Both AI features default to off for new installations. Enabling one processes eligible feed cards in the background, including existing cards. Scoring sends cleaned excerpts of titles, reports and questions, status and available PR metadata to the selected provider. Data can still be sensitive and calls may incur charges. D1 caches results. Changes to the rubric, model or PR state trigger a fresh evaluation. Project boosts and aging apply without new model requests. Errors or low confidence use a status-based score. Disabling smart priority restores the original status ordering.
 
@@ -212,6 +220,7 @@ The built-in SVG generator picks deterministic palettes and terrain contours fro
 | `POST /api/bridge/insights`, `POST /api/bridge/review` | Save versioned results and PR state changes |
 | `GET /api/events`, `GET /api/media/:id` | Owner feed (up to 150 cards in priority order) and protected cover images |
 | `GET /api/settings`, `POST /api/settings` | Read or update feed preferences (same-origin check and `application/json` required on `POST`) |
+| `POST /api/actions/recover` | `event_id`, `attempt`, `operation` (`retry` or `dismiss`) for failed attempts |
 | `POST /api/actions` | JSON with UUID `id`, `event_id`, `kind` (`approve`, `skip`, `comment`, `answer`), `text` for comments or `answer` for structured replies in question order. One decision per card |
 
 Bridge endpoints require `Authorization: Bearer <BRIDGE_TOKEN>` (minimum 16 characters). All `POST` routes require a non-zero `Content-Length` (128 KiB limit except `/api/bridge/events`).

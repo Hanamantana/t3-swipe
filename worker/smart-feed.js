@@ -10,10 +10,10 @@ async function signature(fields) {
 export async function versions(settings) {
   const p = settings.priority;
   const [priority, summary] = await Promise.all([
-    p.enabled ? signature(['priority-1', p.url, p.model, p.instructions]) : null,
+    p.enabled ? signature(['priority-2', p.url, p.model, p.instructions]) : null,
     settings.enabled
       ? signature([
-          'summary-1',
+          'summary-2',
           settings.url,
           settings.model,
           settings.limit,
@@ -24,24 +24,26 @@ export async function versions(settings) {
   return { priority, summary };
 }
 
-// Only ordinary native updates have a thread_key. Keep unresolved delivery problems
-// independently visible, even when their thread already has a newer result.
+// Superseded failures belong in the thread history. Queued and ambiguous
+// attempts stay visible until confirmed or explicitly dismissed.
 const timeline = `WITH timeline AS (
-  SELECT e.id, e.created_at, e.status, e.thread_key, a.delivery,
+  SELECT e.id, e.created_at, e.status, e.thread_key,
+    CASE WHEN a.dismissed_at IS NULL THEN a.delivery ELSE 'skipped' END AS delivery,
+    coalesce(a.retry_id,a.id) AS attempt,a.failure_reason,
     CASE WHEN a.answer IS NULL THEN a.kind ELSE 'answer' END AS decision_kind,
-    CASE WHEN a.delivery IN ('failed','uncertain') THEN 1
+    CASE WHEN a.dismissed_at IS NOT NULL THEN 3 WHEN a.delivery IN ('failed','uncertain') THEN 1
          WHEN a.id IS NOT NULL THEN 3
          WHEN e.status='pending_question' THEN 0
          WHEN e.status='error' THEN 1 ELSE 2 END AS tier,
     row_number() OVER (PARTITION BY coalesce(e.thread_key,e.id)
       ORDER BY e.created_at DESC,e.rowid DESC) AS position,
-    count(*) FILTER (WHERE coalesce(a.delivery,'') NOT IN ('failed','uncertain','queued'))
+    count(*) FILTER (WHERE (a.dismissed_at IS NOT NULL OR coalesce(a.delivery,'') NOT IN ('uncertain','queued')))
       OVER (PARTITION BY coalesce(e.thread_key,e.id) ORDER BY e.created_at DESC,e.rowid DESC
         ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS older
   FROM events e LEFT JOIN actions a ON a.event_id=e.id WHERE e.retired=0
 ), visible AS (
   SELECT * FROM timeline
-  WHERE ?1=0 OR position=1 OR delivery IN ('failed','uncertain','queued')
+  WHERE ?1=0 OR position=1 OR delivery IN ('uncertain','queued')
 )`;
 
 const fields = `e.id,e.title,e.project,e.branch,e.status,e.url,e.summary,e.subtitle,e.created_at,
@@ -75,14 +77,23 @@ export async function feed(db) {
     FROM ranked r
   )
   SELECT ${fields},s.delivery,s.decision_kind,s.tier,s.score,s.prediction,
+    s.attempt,s.failure_reason,s.position,
     CASE WHEN ?1 AND s.position=1 THEN s.older ELSE 0 END AS historyCount
   FROM scored s JOIN events e ON e.id=s.id
   ORDER BY s.score DESC,s.tier ASC,e.created_at DESC,e.id ASC LIMIT 150`,
     )
     .bind(Number(settings.grouping), keys.priority, JSON.stringify(settings.priority.projects))
     .all();
-  return results.map(({ prediction, score, tier, ...row }) => {
+  return results.map(({ prediction, score, tier, attempt, failure_reason, position, ...row }) => {
     const event = cardFromRow(row);
+    if (row.delivery === 'failed' || row.delivery === 'uncertain') {
+      const stale = position > 1 || failure_reason === 'stale';
+      event.recovery = {
+        attempt,
+        stale,
+        canRetry: !stale && row.delivery === 'failed',
+      };
+    }
     if (!settings.enabled) event.subtitle = null;
     if (score !== null)
       event.priority = {
@@ -108,7 +119,7 @@ export async function history(db, id) {
     LEFT JOIN actions a ON a.event_id=e.id
     WHERE e.retired=0 AND head.retired=0
       AND (e.created_at,e.rowid)<(head.created_at,head.rowid)
-      AND coalesce(a.delivery,'') NOT IN ('failed','uncertain','queued')
+      AND (a.dismissed_at IS NOT NULL OR coalesce(a.delivery,'') NOT IN ('uncertain','queued'))
     ORDER BY e.created_at DESC,e.rowid DESC`,
     )
     .bind(id)
@@ -182,6 +193,7 @@ export async function work(db, projects = null) {
   return { jobs, settings, keys };
 }
 
+const nextActions = new Set(['reply', 'fix', 'review', 'none', 'wait', 'unknown']);
 const reasons = new Set(['urgent', 'blocked', 'risk', 'review', 'routine', 'question', 'error']);
 function validPrediction(value) {
   return (
@@ -214,6 +226,12 @@ export async function saveInsights(db, body) {
           reason: priority.reason,
           source: priority.source,
           confidence: priority.confidence,
+          ...(nextActions.has(priority.nextAction) &&
+          Number.isFinite(priority.actionConfidence) &&
+          priority.actionConfidence >= 0 &&
+          priority.actionConfidence <= 1
+            ? { nextAction: priority.nextAction, actionConfidence: priority.actionConfidence }
+            : {}),
         });
       batch.push(
         db

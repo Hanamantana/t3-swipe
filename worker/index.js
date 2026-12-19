@@ -137,6 +137,37 @@ async function decision(req, DB) {
   check(row?.id === id && row.kind === storedKind && row.text === text && row.answer === answer, 409);
   return json({ delivery: row.delivery }, result.meta.changes ? 201 : 200);
 }
+// Recovery never accepts a replacement command. A failed request may be
+// requeued once per attempt, only while it still belongs to the newest card.
+async function recover(req, db) {
+  const { event_id, attempt, operation } = (await req.json()) || {};
+  check(uuid.test(event_id) && uuid.test(attempt) && ['retry', 'dismiss'].includes(operation));
+  const row =
+    operation === 'dismiss'
+      ? await db
+          .prepare(
+            `UPDATE actions SET dismissed_at=CURRENT_TIMESTAMP
+        WHERE event_id=? AND coalesce(retry_id,id)=? AND delivery IN ('failed','uncertain')
+        AND dismissed_at IS NULL RETURNING event_id`,
+          )
+          .bind(event_id, attempt)
+          .first()
+      : await db
+          .prepare(
+            `UPDATE actions SET delivery='queued', retry_id=?, ack_at=NULL, failure_reason=NULL
+        WHERE event_id=? AND coalesce(retry_id,id)=? AND delivery='failed'
+        AND coalesce(failure_reason,'')!='stale' AND dismissed_at IS NULL
+        AND EXISTS (SELECT 1 FROM events e WHERE e.id=actions.event_id AND e.retired=0
+          AND NOT EXISTS (SELECT 1 FROM events newer WHERE newer.thread_key=e.thread_key
+            AND newer.retired=0 AND (newer.created_at,newer.rowid)>(e.created_at,e.rowid)))
+        RETURNING event_id`,
+          )
+          .bind(crypto.randomUUID(), event_id, attempt)
+          .first();
+  check(row, 409);
+  return json({ delivery: operation === 'dismiss' ? 'skipped' : 'queued' });
+}
+
 async function bridge(req, path, env) {
   const { DB } = env;
   check(await bearer(req, env.BRIDGE_TOKEN), 401);
@@ -198,7 +229,7 @@ async function bridge(req, path, env) {
   if (path === '/api/bridge/events' && req.method === 'POST') return ingest(req, env);
   if (path === '/api/bridge/actions' && req.method === 'GET') {
     const { results } = await DB.prepare(
-      `SELECT a.id,CASE WHEN a.answer IS NULL THEN a.kind ELSE 'answer' END AS kind,
+      `SELECT coalesce(a.retry_id,a.id) AS id,CASE WHEN a.answer IS NULL THEN a.kind ELSE 'answer' END AS kind,
        a.text,a.answer,a.event_id,e.dedupe_key,json_extract(e.interaction,'$.source') AS source FROM actions a JOIN events e ON e.id=a.event_id WHERE a.delivery='queued' ORDER BY a.created_at LIMIT 30`,
     ).all();
     return json({
@@ -208,12 +239,13 @@ async function bridge(req, path, env) {
   }
   const match = path.match(/^\/api\/bridge\/actions\/([a-f0-9-]+)\/ack$/);
   if (match && req.method === 'POST') {
-    const delivery = (await req.json())?.delivery;
+    const { delivery, reason } = (await req.json()) || {};
+    const failureReason = delivery === 'failed' && reason === 'stale' ? 'stale' : null;
     check(['delivered', 'dry_run', 'skipped', 'failed', 'uncertain'].includes(delivery));
     const row = await DB.prepare(
-      "UPDATE actions SET delivery=?,ack_at=COALESCE(ack_at,CURRENT_TIMESTAMP) WHERE id=? AND delivery IN ('queued',?) RETURNING delivery",
+      "UPDATE actions SET delivery=?,failure_reason=coalesce(failure_reason,?),ack_at=COALESCE(ack_at,CURRENT_TIMESTAMP) WHERE coalesce(retry_id,id)=? AND delivery IN ('queued',?) RETURNING delivery",
     )
-      .bind(delivery, match[1], delivery)
+      .bind(delivery, failureReason, match[1], delivery)
       .first();
     check(row, 409);
     return json(row);
@@ -237,13 +269,17 @@ async function route(req, env) {
     check(uuid.test(historyPath[1]), 404);
     return json({ events: await history(env.DB, historyPath[1]) });
   }
-  if (['/api/actions', '/api/settings'].includes(path) && req.method === 'POST') {
+  if (
+    ['/api/actions', '/api/actions/recover', '/api/settings'].includes(path) &&
+    req.method === 'POST'
+  ) {
     check(!req.headers.has('origin') || req.headers.get('origin') === url.origin, 403);
     check(req.headers.get('content-type')?.split(';')[0] === 'application/json', 415);
     if (path === '/api/settings') {
       check(await saveSummary(env.DB, await req.json()));
       return json(await preferences(env.DB));
     }
+    if (path === '/api/actions/recover') return recover(req, env.DB);
     return decision(req, env.DB);
   }
   if (path.startsWith('/api/media/') && req.method === 'GET') {

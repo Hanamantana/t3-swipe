@@ -48,7 +48,7 @@ async function fixtureWorker(t) {
     BRIDGE_TOKEN: bridge,
     PASSCODE: owner,
   };
-  for (const file of ['0001', '0002', '0003', '0004'])
+  for (const file of ['0001', '0002', '0003', '0004', '0005'])
     for (const sql of readFileSync('worker/migrations/' + file + '.sql', 'utf8')
       .split(';')
       .filter((s) => s.trim()))
@@ -370,6 +370,8 @@ test('Smart feed groups only updates from one thread, keeps questions, ranks bef
       score: id === incident ? 98 : id === other ? 84 : 10,
       source: 'decisions',
       confidence: 0.85,
+      nextAction: 'fix',
+      actionConfidence: 0.91,
       reason: id === incident ? 'urgent' : 'routine',
     },
     ...(summarize ? { summary: { text: 'Changed.', source: 'model' } } : {}),
@@ -379,6 +381,8 @@ test('Smart feed groups only updates from one thread, keeps questions, ranks bef
   assert.equal((await jobs()).jobs.length, 0);
   const ranked = await events();
   assert.equal(ranked[0].id, incident);
+  assert.equal(ranked[0].priority.nextAction, 'fix');
+  assert.equal(ranked[0].priority.actionConfidence, 0.91);
   assert.equal(ranked.find((e) => e.id === newest).subtitle, 'Changed.');
   assert.ok(
     ranked.find((e) => e.id === second).priority.score > ranked.find((e) => e.id === q).priority.score,
@@ -476,4 +480,61 @@ test('Insight jobs persist once, suppress stale work after PR changes and retry 
   assert.equal((await first()).priority.source, 'decisions');
   assert.equal(await enrich(control, cfg), 0);
   assert.equal(fetch.mock.calls.length, 2);
+});
+
+test('failed deliveries: dismiss without a command, explicit retry once, stale and uncertain never replay', async (t) => {
+  const { call } = await fixtureWorker(t);
+  const post = async (n) => {
+    const e = {
+      ...data,
+      dedupe_key: n.toString(16).padStart(64, '0'),
+      created_at: new Date(n * 1e5).toISOString(),
+    };
+    return (await (await call('/api/bridge/events', bridge, form(e))).json()).id;
+  };
+  const fail = async (event_id, delivery = 'failed', reason) => {
+    const id = crypto.randomUUID();
+    assert.equal((await call('/api/actions', owner, { id, event_id, kind: 'approve' })).status, 201);
+    assert.equal((await ack(id, delivery, reason)).status, 200);
+    return id;
+  };
+  const ack = (id, delivery, reason) =>
+    call('/api/bridge/actions/' + id + '/ack', bridge, { delivery, reason });
+  const queue = async () => (await (await call('/api/bridge/actions', bridge)).json()).actions;
+  const read = async () => (await (await call('/api/events', owner)).json()).events;
+  const recover = (event_id, attempt, operation = 'retry', auth = owner) =>
+    call('/api/actions/recover', auth, { event_id, attempt, operation });
+  const first = await post(1);
+  const original = await fail(first);
+  assert.deepEqual((await read())[0].recovery, { attempt: original, stale: false, canRetry: true });
+  assert.equal((await recover(first, original, 'retry', bridge)).status, 401);
+  assert.equal((await recover(first, original)).status, 200);
+  assert.equal((await recover(first, original)).status, 409);
+  const [retry] = await queue();
+  assert.notEqual(retry.id, original);
+  assert.equal(retry.kind, 'approve');
+  assert.equal((await ack(original, 'failed')).status, 409);
+  assert.equal((await ack(retry.id, 'failed')).status, 200);
+  assert.equal((await recover(first, original, 'dismiss')).status, 409);
+  const second = await post(2);
+  assert.deepEqual(
+    (await read()).map((r) => r.id),
+    [second],
+  );
+  assert.equal((await read())[0].historyCount, 1);
+  const past = (await (await call('/api/events/' + second + '/history', owner)).json()).events;
+  assert.equal(past[0].delivery, 'failed');
+  assert.equal((await recover(first, retry.id)).status, 409);
+  const uncertain = await fail(second, 'uncertain');
+  const third = await post(3);
+  assert.equal((await read()).find((e) => e.id === second).recovery.canRetry, false);
+  assert.equal((await recover(second, uncertain)).status, 409);
+  assert.equal((await recover(second, uncertain, 'dismiss')).status, 200);
+  assert.equal((await read()).length, 1);
+  const stale = await fail(third, 'failed', 'stale');
+  assert.equal((await read())[0].recovery.stale, true);
+  assert.equal((await recover(third, stale)).status, 409);
+  assert.equal((await recover(third, stale, 'dismiss')).status, 200);
+  assert.equal((await read())[0].delivery, 'skipped');
+  assert.deepEqual(await queue(), []);
 });
