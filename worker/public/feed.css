@@ -557,7 +557,7 @@ button:disabled {
 .action-dock [data-control="primary"] { color: #22c55e; }
 .action-dock [data-control="later"] { color: #93c5fd; }
 @media (min-width: 900px) {
-  .card-media { object-fit: contain; }
+  .card-media { object-fit: contain; background: #000; }
 }
 @media (max-height: 620px) {
   .card-content { padding-top: 10px; }

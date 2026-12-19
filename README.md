@@ -2,28 +2,47 @@
 
 # T3 Swipe
 
-Мобильная лента событий [T3 Code](https://t3.codes). Свайп вверх открывает следующую карточку, вправо отправляет «Продолжай», влево пропускает карточку. Кнопка комментария открывает поле ввода и короткие заготовки. Для ожидающего вопроса свайп вправо открывает форму явного ответа. «Стоп» отправляет сообщение, процесс принудительно не прерывается.
+English | [Русский](README.ru.md)
 
-## Как это устроено
+A mobile feed for [T3 Code](https://t3.codes). Review results, answer questions and settle finished threads. Swipe vertically to browse cards. The four buttons below a card work from left to right.
+
+| Button | Action |
+| --- | --- |
+| Cross | Skip this card, also available by swiping left |
+| Clock | Move the card to the end of the current feed without changing T3 |
+| Pencil | Write a comment or pick a preset such as “Continue” |
+| Check | Settle a completed thread in T3, also available by swiping right |
+
+Settling a thread sends no message, starts no turn and leaves PRs untouched. On questions and errors the right action opens a reply form instead. “Stop” sends a text message.
+
+Use `↑` and `↓` to browse, `→` to settle or reply, `←` to skip, `C` to comment and `R` to refresh.
+
+<a href="docs/feed.png"><img src="docs/feed.png" width="320" alt="T3 Swipe mobile feed"></a>
+
+## Language
+
+The interface supports English and Russian. Choose **Settings → Language** (**English** or **Русский**); on first visit it follows the browser language, and the preference is stored locally on the device. Agent content (titles, summaries, and questions) stays in its original language.
+
+## How it works
 
 ```text
 T3 Code → SQLite v2 (read only) → Node bridge → HTTPS → Worker → D1 + R2
-T3 Code ← t3 thread send <thread> - ← bridge ← очередь ← Worker ← PWA
+T3 Code ← thread.settle / t3 thread send ← bridge ← D1 ← Worker ← PWA
 ```
 
-- Один экземпляр рассчитан на одного владельца и один бридж. Исходящие запросы идут с компьютера с T3. Открывать входящий порт не требуется.
-- Облачный Worker хранит карточки, решения и комментарии в D1, обложки в закрытом R2. Лента показывает 150 последних событий. Удаление старых записей автоматически не выполняется.
-- Бридж опрашивает текущую проекцию T3 каждые 15 секунд. Для каждого изменившегося треда берёт последний ход. Возможны пропуски промежуточных состояний между опросами. Первый запуск захватывает последние 30 минут и открытые одиночные вопросы. Архив, удалённые треды, подагенты, подтверждения команд и неоднозначные группы вопросов исключены.
-- Статусы `turn_completed`, `pending_question`, `error` и `pr_ready` соответствуют завершению, вопросу, сбою и открытому PR без пометки draft с прошедшими проверками. Источник статуса PR — снимок T3.
-- Событие содержит заголовок, проект, ветку, время, ссылку и до 700 символов последнего ответа или вопроса. Маскирование известных форматов секретов не гарантирует удаления всех чувствительных данных. Выбирайте проекты с учётом того, что их тексты попадут в Cloudflare.
+- One deployment serves one owner and one bridge. All traffic from the machine running T3 is outbound; no inbound port is required.
+- The Cloudflare Worker stores cards, decisions, and comments in D1 and covers in a private R2 bucket. The feed shows the latest 150 events. Old records are not pruned automatically.
+- The bridge polls T3's projection database every 15 seconds by default and takes the latest turn per changed thread. Intermediate states between polls may be skipped. The first run backfills the last 30 minutes plus open single pending questions. Archived or deleted threads and projects, subagents, command-approval requests, and ambiguous or multi-question prompt groups are excluded.
+- Card statuses are `turn_completed`, `pending_question`, `error`, and `pr_ready` (an open, non-draft PR with passing checks from the T3 snapshot).
+- Each card carries title, project, branch, timestamp, link, and up to 700 characters of the last reply or question. Fenced code blocks are stripped and common secret patterns are redacted, though redaction cannot guarantee removal of all sensitive data. Choose `PROJECTS` knowing their text is sent to Cloudflare.
 
-## Быстрый старт за пять минут
+## Quick start
 
-Понадобятся Node.js 24.14+ с `node:sqlite`, npm, запущенный T3 Code с базой v2 и CLI, аккаунт Cloudflare с включёнными Workers, D1 и R2. Проверьте `t3 thread send --help`. Установленная версия должна поддерживать чтение сообщения из stdin через `-`.
+Requirements: Node.js `>=24.14` (with `node:sqlite`), npm, a running T3 Code instance with SQLite v2 and a CLI whose `t3 thread send --help` supports reading messages from stdin via `-`, and a Cloudflare account with Workers, D1, and R2 enabled.
 
-### 1. Создайте ресурсы
+### 1. Create resources
 
-В корне клона выполните следующие команды. Имена можно заменить на свободные в своём аккаунте.
+Run these commands from the repository root. You can substitute your own resource names.
 
 ```sh
 umask 077
@@ -36,30 +55,30 @@ npx wrangler d1 create t3-swipe
 npx wrangler r2 bucket create t3-swipe
 ```
 
-В `wrangler.local.toml` внесите выданный `database_id`, проверьте `database_name`, `bucket_name` и имя Worker. Оставьте привязки `DB`, `MEDIA`, `ASSETS` и `run_worker_first = true`.
+Paste the returned `database_id` into `wrangler.local.toml` and verify `name`, `database_name`, and `bucket_name`. Keep the `DB`, `MEDIA`, and `ASSETS` bindings and `run_worker_first = true`. Safe defaults in `wrangler.toml.example` keep `preview_urls = false` and `AUTH_MODE = "access"`.
 
-### 2. Выберите способ входа
+### 2. Choose authentication
 
-**Cloudflare Access.** В Zero Trust → Access → Applications создайте три Self-hosted приложения на одном домене Worker. Для стандартного домена используется форма `<worker>.<subdomain>.workers.dev`. Укажите путь без завершающего слеша.
+**Cloudflare Access (default).** Under Zero Trust → Access → Applications, create three Self-hosted applications on the Worker domain (for example `<worker>.<subdomain>.workers.dev`). Omit trailing slashes from paths.
 
-| Путь | Решение | Условие |
+| Path | Decision | Rule |
 | --- | --- | --- |
-| Весь хост | Allow | Emails с одним адресом владельца |
-| `/api/bridge` и дочерние пути | Bypass | Everyone |
+| Whole host | Allow | Emails matching the single owner address |
+| `/api/bridge` and subpaths | Bypass | Everyone |
 | `/health` | Bypass | Everyone |
 
-В разделе `[vars]` оставьте `AUTH_MODE = "access"`. Укажите в `ACCESS_TEAM_DOMAIN` домен команды без схемы и пути, в `ACCESS_AUD` значение Application Audience для основного приложения, в `OWNER_EMAIL` разрешённый адрес. Worker проверяет подпись RS256 по JWKS, издателя, аудиторию, срок и email. Бридж всегда требует свой bearer. Подробнее в [документации Cloudflare Access по JWT](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/).
+Keep `AUTH_MODE = "access"` in `[vars]`. Set `ACCESS_TEAM_DOMAIN` (team domain without scheme or path), `ACCESS_AUD` (Application Audience tag of the main app), and `OWNER_EMAIL`. The Worker verifies the RS256 signature via JWKS, issuer, audience, expiry, and email. Bridge endpoints always require their own bearer token. See [Cloudflare Access JWT validation docs](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/).
 
-**Вход по коду.** Без Access задайте `AUTH_MODE = "passcode"`. Оболочка PWA будет публичной, API и изображения потребуют отдельный `PASSCODE`. Используйте случайное значение не короче 16 символов, отличное от ключа бриджа. Код хранится в sessionStorage вкладки. Для публичного домена ограничьте частоту запросов на стороне Cloudflare.
+**Passcode mode.** Without Access, set `AUTH_MODE = "passcode"`. The PWA shell is served publicly; the owner API and images require a separate `PASSCODE` of at least 16 random characters that differs from `BRIDGE_TOKEN`. The code is stored only in the tab's `sessionStorage`. Configure rate limiting in Cloudflare if exposing the Worker on a public domain.
 
-### 3. Опубликуйте Worker и задайте секреты
+### 3. Deploy Worker and set secrets
 
 ```sh
 npm run migrate
 npm run deploy
 ```
 
-Запишите HTTPS-адрес из вывода в `WORKER_URL` файла `.env`. Команды ниже создают случайный общий ключ при пустом значении и передают его через stdin. Храните локальные файлы вне Git.
+Put the deployed HTTPS URL into `WORKER_URL` in `.env`. Generate a random `BRIDGE_TOKEN` when empty and upload it via stdin so secrets stay out of Git and shell history:
 
 ```sh
 node --input-type=module <<'JS'
@@ -71,21 +90,23 @@ JS
 sed -n 's/^BRIDGE_TOKEN=//p' .env | npx wrangler secret put BRIDGE_TOKEN -c wrangler.local.toml
 ```
 
-Только для режима passcode выполните `npx wrangler secret put PASSCODE -c wrangler.local.toml` и введите код из менеджера паролей. Проверьте `curl -i "$WORKER_URL/health"`, подставив адрес Worker или задав переменную в терминале. Ожидается HTTP 200.
+For passcode mode only, run `npx wrangler secret put PASSCODE -c wrangler.local.toml` and enter the code from your password manager. Verify health with `curl -i "$WORKER_URL/health"` (expects HTTP `200`).
 
-### 4. Подключите T3
+### 4. Configure and test the bridge
 
-Заполните `.env` по образцу. Для сервисов укажите абсолютный путь из `command -v t3` в `T3_BIN`.
+Fill in `.env`. For background services, set `T3_BIN` to the absolute path returned by `command -v t3`.
 
-| Параметр | Действие |
+| Variable | Behavior |
 | --- | --- |
-| `PROJECTS` | Точные названия через запятую. Пустое значение блокирует запуск. Звёздочка включает все проекты |
-| `DRY_RUN` | Только буквальное `false` включает отправку в CLI. В тестовом режиме загрузка карточек остаётся реальной, решения получают окончательный статус `dry_run` |
-| `T3_HOME` | Каталог с `userdata/statev2.sqlite` и `userdata/environment-id`, по умолчанию `~/.t3`. Если задан, передаётся CLI через `--base-dir` |
-| `T3_LINK_PREFIX` | Необязательный HTTPS-префикс до ID треда, включая последний слеш. По умолчанию используются глубокие ссылки `t3-thread://v2/…`, требующие зарегистрированного обработчика |
-| `APPROVE_TEXT`, `SKIP_TEXT` | Сообщения для правого и левого свайпа. Пустой `SKIP_TEXT` просто скрывает карточку после подтверждения |
-| `POLL_SECONDS`, `BACKFILL_MINUTES` | Интервал от 5 секунд и глубина первого импорта |
-| `STATE_DIR` | Каталог журнала и курсора. По умолчанию `~/.config/t3-swipe` |
+| `PROJECTS` | Comma-separated exact project titles. Empty blocks startup. Use `*` only to opt into all projects |
+| `DRY_RUN` | Only `false` enables sending and settling. The default `true` uploads cards and acknowledges commands as dry runs |
+| `T3_HOME` | Directory containing `userdata/statev2.sqlite` and `userdata/environment-id` (default `~/.t3`). Passed via `--base-dir` when set |
+| `T3_LINK_PREFIX` | Optional HTTPS prefix before the thread ID, including trailing slash. Defaults to `t3-thread://v2/<environment>/` deep links |
+| `T3_BIN` | T3 CLI binary name or absolute path (default `t3`) |
+| `SKIP_TEXT` | Message sent on left swipe. Empty (default) skips locally without sending |
+| `POLL_SECONDS` | Poll interval in seconds (default `15`, minimum `5`) |
+| `BACKFILL_MINUTES` | First-run backfill window in minutes (default `30`, must be `>= 0`) |
+| `STATE_DIR` | Local journal and cursor directory (default `~/.config/t3-swipe`) |
 
 ```sh
 npm run check
@@ -93,7 +114,7 @@ npm run bridge -- --once
 npm run bridge
 ```
 
-Первая команда только читает данные. Вторая проводит один цикл синхронизации, третья работает до Ctrl+C. Перед запуском службы остановите ручной экземпляр. Для реальных ответов измените `DRY_RUN` на `false` и установите конфигурацию службы.
+`npm run check` is read-only. `--once` runs a single sync cycle. `npm run bridge` runs until `Ctrl+C`. Stop any manual bridge before starting a service. When ready for live replies, set `DRY_RUN=false` and install the service config:
 
 ```sh
 mkdir -p "$HOME/.config/t3-swipe"
@@ -102,9 +123,9 @@ install -m 600 .env "$HOME/.config/t3-swipe/bridge.env"
 npm run check -- "$HOME/.config/t3-swipe/bridge.env"
 ```
 
-### 5. Автозапуск и установка PWA
+### 5. Autostart and PWA install
 
-**Linux с systemd** использует пользовательскую службу. Для работы после выхода пользователя включите linger, если это разрешено на машине.
+**Linux (systemd user unit).** Enable linger if permitted on the host so the bridge continues running after logout.
 
 ```sh
 mkdir -p "$HOME/.config/systemd/user"
@@ -115,7 +136,7 @@ systemctl --user status t3-swipe-bridge.service
 loginctl enable-linger "$USER"
 ```
 
-**macOS** запускает агент при входе пользователя.
+**macOS (LaunchAgent).** Runs at user login.
 
 ```sh
 mkdir -p "$HOME/Library/LaunchAgents"
@@ -126,43 +147,66 @@ launchctl bootstrap "gui/$(id -u)" "$plist"
 launchctl print "gui/$(id -u)/io.t3swipe.bridge"
 ```
 
-После изменения `bridge.env` перезапустите службу через `systemctl --user restart t3-swipe-bridge` или `launchctl kickstart -k "gui/$(id -u)/io.t3swipe.bridge"`. При смене пути к Node или к клону перегенерируйте шаблон.
+After editing `bridge.env`, restart with `systemctl --user restart t3-swipe-bridge` or `launchctl kickstart -k "gui/$(id -u)/io.t3swipe.bridge"`. Regenerate the rendered unit if the Node or repository path changes.
 
-Откройте Worker и авторизуйтесь. На iOS выберите Safari → «Поделиться» → «На экран Домой». На Android выберите меню Chrome → «Установить приложение». После установки Access может запросить вход повторно. Service worker кеширует только оболочку. Для просмотра карточек и отправки решений нужна сеть.
+Open the Worker URL and sign in. On iOS, use Safari → Share → Add to Home Screen. On Android, use Chrome menu → Install app. Access may ask you to sign in again after installation. The service worker caches only the app shell; network access is required for cards and actions.
 
-## Описания и Markdown
+## Summaries and Markdown
 
-Карточка сохраняет переносы строк, списки, таблицы, ссылки, выделение и строчный код. «Читать дальше» открывает исходную выжимку до 700 символов. Бридж исключает содержимое ограждённых блоков кода и маскирует известные форматы секретов. Встроенный HTML и удалённые картинки из ответа не исполняются и не загружаются.
+Cards render safe GFM Markdown (line breaks, lists, tables, links, emphasis, inline code) using the bundled local `marked` build generated by `npm run prepare` (runs automatically during `npm ci`). **Read more** opens the original excerpt up to 700 characters. Fenced code blocks are stripped and common secret patterns are redacted. Raw HTML and remote images are never rendered or fetched. Only `https:`, `http:`, and `t3-thread:` links without embedded credentials are clickable.
 
-Чтобы сжимать описания через совместимый с OpenAI сервис, задайте в локальном файле бриджа `SUMMARY_API_URLS` (базовый адрес с путём, например `https://example.org/v1`), `SUMMARY_MODEL` и при необходимости `SUMMARY_API_KEY`. Перезапустите бридж. Для нескольких адресов перечислите их через запятую. Ключи второго и последующих адресов задаются отдельно в `SUMMARY_API_KEY_2`, `SUMMARY_API_KEY_3` и далее. Порядок ключей должен совпадать с адресами. Используйте HTTPS. Обычный HTTP допускается на loopback. Не помещайте секреты в URL.
+To enable optional AI summaries via an OpenAI-compatible endpoint, configure the bridge's local env file:
 
-В настройках ленты включите «Сжимать описания с ИИ», укажите разрешённый адрес, модель и лимит от 40 до 700 символов. Бридж публикует в D1 список адресов и название модели, ключи остаются локально. По умолчанию функция выключена. Настройка действует на новые ответы при следующем опросе. Текст ожидающего вопроса остаётся исходным.
+- `SUMMARY_API_URLS`: comma-separated base URLs including `/v1` (e.g. `https://example.org/v1`). HTTPS is required; plain HTTP is allowed only on `localhost`, `127.0.0.1`, or `[::1]`. Do not put credentials, query parameters, or fragments in URLs.
+- `SUMMARY_MODEL`: suggested model name.
+- `SUMMARY_API_KEY`: API key for the first URL. Additional URLs use `SUMMARY_API_KEY_2`, `SUMMARY_API_KEY_3`, and so on in the same order.
 
-При включении бридж отправляет выбранному провайдеру до 6000 символов очищенного ответа через `POST /chat/completions`. Результат ограничивается заданной длиной, сохраняется в D1 отдельно от исходной выжимки и показывается в карточке. При ошибке API бридж сокращает текст локально. Для обновления существующей установки выполните `npm ci`, `npm run migrate`, `npm run deploy`, затем перезапустите бридж.
+Restart the bridge after changing these variables. It publishes only the approved URL list and suggested model to D1; API keys remain local. In the app's **Settings**, enable AI summaries, choose an approved URL, model, and character limit (`40`–`700`, default `180`). AI summaries are off by default, apply to new replies on subsequent polls, send up to 6,000 characters of cleaned text to `POST <url>/chat/completions`, and leave `pending_question` text unchanged. On API error or timeout, the bridge falls back to local truncation.
 
-## Обложки
+To upgrade an existing deployment: `npm ci`, `npm run migrate`, `npm run deploy`, then restart the bridge.
 
-Встроенный SVG-генератор выбирает палитру и рельеф по статусу и хешу темы. Внешние ключи не нужны. Для генерации через OpenAI Images задайте в конфигурации бриджа `T3_SWIPE_AI_COVERS=true` и `OPENAI_API_KEY`. Отправляется абстрактное описание пейзажа без текста треда. Вызовы платные. При ошибке или тайм-ауте `T3_SWIPE_COVER_TIMEOUT_MS` используется SVG.
+## Covers
 
-## Контракт и диагностика
+The built-in SVG generator picks deterministic palettes and terrain contours from the card status and hash with no external keys. To opt into OpenAI Images (`gpt-image-1`), set `T3_SWIPE_AI_COVERS=true` and `OPENAI_API_KEY` in the bridge env. Only an abstract landscape prompt is sent (no thread text). Calls are billed to your account. Errors or timeouts (`T3_SWIPE_COVER_TIMEOUT_MS`, default `12000` ms, clamped to `10`–`30000` ms) fall back to SVG.
 
-| Метод | Назначение |
+## API contract and diagnostics
+
+| Endpoint | Description |
 | --- | --- |
-| `GET /health` | Публичная проверка доступности Worker |
-| `POST /api/bridge/events` | Multipart с JSON-полем `event` и файлом `media` до 8 МиБ. Повторный `dedupe_key` возвращает тот же ID |
-| `GET /api/bridge/actions` | До 30 ожидающих решений |
-| `POST /api/bridge/actions/:id/ack` | JSON с `delivery`. Повтор того же результата допустим |
-| `GET /api/events`, `GET /api/media/:id` | Лента и защищённые изображения владельца |
-| `POST /api/actions` | JSON с UUID `id`, `event_id`, `kind` и `text` для комментария. Одно решение на карточку |
+| `GET /health` | Public Worker health check (`{"ok": true}`) |
+| `POST /api/bridge/events` | Multipart form with JSON `event` and `media` file up to 8 MiB (`image/svg+xml`, `image/png`, `image/jpeg`, `image/webp`; 9 MiB total body limit). Duplicate `dedupe_key` returns the existing ID |
+| `POST /api/bridge/providers` | Publishes allowed summary base URLs (up to 16) and suggested model |
+| `GET /api/bridge/actions` | Returns up to 30 queued decisions and current summary settings |
+| `POST /api/bridge/actions/:id/ack` | JSON `{ "delivery": ... }`. Repeating the same result is idempotent |
+| `GET /api/events`, `GET /api/media/:id` | Owner feed (latest 150 cards) and protected cover images |
+| `GET /api/settings`, `POST /api/settings` | Read or update summary preferences (same-origin check and `application/json` required on `POST`) |
+| `POST /api/actions` | JSON with UUID `id`, `event_id`, `kind` (`approve`, `skip`, `comment`), and `text` for comments. One decision per card |
 
-Бридж сверяет карточку с локальным журналом, повторно проверяет проект и текущий ход перед передачей текста через stdin. При смене хода или вопроса решение получает `failed`. Между проверкой и вызовом CLI остаётся короткое окно гонки. CLI не предоставляет атомарной привязки к версии треда. Для критичных решений откройте сам тред.
+Bridge endpoints require `Authorization: Bearer <BRIDGE_TOKEN>` (minimum 16 characters). All `POST` routes require a non-zero `Content-Length` (16 KiB limit except `/api/bridge/events`).
 
-Статус `delivered` означает успешное завершение CLI. При прерывании вызова сохранится `uncertain`. Сначала проверьте тред вручную. Автоматического повтора команды нет. Храните `bridge.sqlite` вместе с конфигурацией. Без журнала бридж отклонит старые команды. Сбой связи при ACK не вызывает повторной передачи уже записанного решения.
+The bridge checks the local `bridge.sqlite` journal, project allowlist and current turn. Stale cards return `failed`. A PR that has since merged can still be settled for the same turn and PR. Comments use `t3 thread send`. The bridge calls `thread.settle` over T3’s loopback WebSocket protocol v2. It requires `userdata/server-runtime.json` and `t3 auth session issue`. A session with orchestration read and operate scopes expires after 60 seconds and is revoked after use. There is no fallback to sending a message if Settle fails.
 
-Если лента пуста, сверьте названия проектов и время последнего хода. При HTTP 302 на очереди проверьте более узкое приложение Access для пути бриджа. При HTTP 401 проверьте раздельные ключи и аудиторию. После обновления T3 проверьте схему локальных проекций через `npm run check`. Это внутренний формат T3.
+`delivered` means T3 confirmed the settlement or the CLI accepted the message. There is a small race between validation and dispatch. If a result is `uncertain`, inspect the thread before doing anything else. Commands are never replayed automatically. Retain `bridge.sqlite` with your configuration.
 
-## Разработка и проверки
+Troubleshooting:
+- **Empty feed:** check exact `PROJECTS` values and recent turn timestamps.
+- **HTTP 302 on `/api/bridge/actions`:** verify the narrower Access Bypass application for `/api/bridge`.
+- **HTTP 401:** check `BRIDGE_TOKEN`, `PASSCODE`, and `ACCESS_AUD` values (tokens must be at least 16 characters; `PASSCODE` must differ from `BRIDGE_TOKEN`).
+- **After upgrading T3:** run `npm run check` to validate local SQLite projection queries (internal T3 format).
 
-`npm test` проверяет SQLite, отправку в изолированный процесс, JWT, генерацию обложек, API и локальные D1/R2 через Miniflare. `CHROMIUM_BIN="$(command -v chromium)" npm run test:ui` проверяет жесты в мобильном Chromium с перехватом запросов. Эти тесты не используют реальные треды или рабочие ключи.
+## Development and checks
 
-Для локального сервера скопируйте пример Wrangler, задайте тестовый идентификатор D1 и режим passcode, положите два отдельных случайных значения `PASSCODE` и `BRIDGE_TOKEN` в `.dev.vars` с правами 600. Выполните `npx wrangler d1 migrations apply DB --local -c wrangler.local.toml`, затем `npm run dev`. Для локального бриджа укажите loopback URL и отдельный `STATE_DIR`.
+```sh
+npm test
+CHROMIUM_BIN="$(command -v chromium)" npm run test:ui
+```
+
+`npm test` runs Node tests for SQLite parsing, isolated delivery, JWT verification, covers, summarization, Worker API, and local D1/R2 via Miniflare. `npm run test:ui` exercises mobile Chromium gestures with intercepted requests. Neither suite uses real threads or live credentials.
+
+For a local dev server: copy `wrangler.toml.example` to `wrangler.local.toml`, set a test D1 ID and `AUTH_MODE = "passcode"`, put two distinct random values (`PASSCODE` and `BRIDGE_TOKEN`) in `.dev.vars` (`chmod 600`), apply local migrations with `npx wrangler d1 migrations apply DB --local -c wrangler.local.toml`, then run `npm run dev`. Point a local bridge at `http://127.0.0.1:<port>` with a separate `STATE_DIR` (note: the bridge accepts plain HTTP only on `localhost` or `127.0.0.1`).
+
+## Status and docs
+
+- [MIT license](LICENSE)
+- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Security policy: [SECURITY.md](SECURITY.md)
