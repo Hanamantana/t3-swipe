@@ -1,0 +1,16 @@
+[Unit]
+Description=T3 Swipe bridge
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@
+ExecStart="@NODE@" "--env-file=%h/.config/t3-swipe/bridge.env" bridge/main.js
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

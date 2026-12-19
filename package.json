@@ -1,0 +1,27 @@
+{
+  "name": "t3-swipe",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.14"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "bridge": "node --env-file=.env bridge/main.js",
+    "check": "bash scripts/setup-check.sh",
+    "dev": "wrangler dev --local -c wrangler.local.toml",
+    "deploy": "wrangler deploy -c wrangler.local.toml",
+    "migrate": "wrangler d1 migrations apply DB --remote -c wrangler.local.toml",
+    "test:ui": "node scripts/test-ui.js"
+  },
+  "dependencies": {
+    "jose": "^6.3.1"
+  },
+  "devDependencies": {
+    "miniflare": "^5.20261216.0",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.10.3",
+    "wrangler": "^4.176.0"
+  }
+}

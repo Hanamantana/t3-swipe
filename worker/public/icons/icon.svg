@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0%" stop-color="#0b111b"/>
+      <stop offset="55%" stop-color="#142233"/>
+      <stop offset="100%" stop-color="#090d14"/>
+    </linearGradient>
+    <linearGradient id="ridgeA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22364d"/>
+      <stop offset="100%" stop-color="#111a26"/>
+    </linearGradient>
+    <linearGradient id="ridgeB" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2b4560"/>
+      <stop offset="100%" stop-color="#0e1621"/>
+    </linearGradient>
+    <linearGradient id="ridgeC" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1a2634"/>
+      <stop offset="100%" stop-color="#07090d"/>
+    </linearGradient>
+    <clipPath id="squircle">
+      <rect x="0" y="0" width="512" height="512" rx="112" ry="112"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#squircle)">
+    <rect width="512" height="512" fill="url(#sky)"/>
+
+    <!-- Faint celestial contour arcs -->
+    <g fill="none" stroke="#8fb3d4" stroke-opacity="0.16" stroke-width="2">
+      <path d="M -40 164 C 90 110, 180 76, 290 108 C 390 137, 452 92, 560 112"/>
+      <path d="M -40 198 C 96 142, 188 106, 296 138 C 394 166, 456 124, 560 144"/>
+      <path d="M -40 232 C 102 174, 196 136, 304 168 C 400 196, 460 156, 560 176"/>
+    </g>
+
+    <!-- Distant topographic mass -->
+    <path d="M -20 302 C 58 242, 130 220, 208 264 C 282 306, 336 184, 422 206 C 468 218, 502 246, 540 270 L 540 530 L -20 530 Z" fill="url(#ridgeA)"/>
+    <path d="M -20 318 C 60 258, 130 238, 208 282 C 282 324, 338 202, 424 224 C 468 236, 502 262, 540 284" fill="none" stroke="#a6c4e0" stroke-opacity="0.22" stroke-width="2"/>
+
+    <!-- Main ridge silhouette -->
+    <path d="M -20 356 C 48 332, 108 278, 178 292 C 242 304, 292 356, 356 322 C 418 288, 462 292, 540 330 L 540 530 L -20 530 Z" fill="url(#ridgeB)"/>
+    <path d="M -20 374 C 48 350, 108 296, 178 310 C 242 322, 292 374, 356 340 C 418 306, 462 310, 540 348" fill="none" stroke="#d9e8f5" stroke-opacity="0.26" stroke-width="2"/>
+
+    <!-- Foreground dark contour -->
+    <path d="M -20 426 C 84 398, 152 444, 256 410 C 350 378, 426 402, 540 434 L 540 530 L -20 530 Z" fill="url(#ridgeC)"/>
+
+    <!-- Primary light swipe glyph: ascending layered card-ridge chevron -->
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 156 266 L 256 176 L 356 266" stroke="#f4f6f8" stroke-width="34"/>
+      <path d="M 186 326 L 256 264 L 326 326" stroke="#2fbf71" stroke-width="26"/>
+    </g>
+
+    <!-- Subtle summit node -->
+    <circle cx="256" cy="112" r="14" fill="#f4f6f8" fill-opacity="0.92"/>
+  </g>
+</svg>

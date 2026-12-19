@@ -1,0 +1,88 @@
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { openSource, snapshot } from './source.js';
+import { journal, deliver } from './delivery.js';
+import { makeCover } from './covers.js';
+
+export function api(cfg) {
+  const url = new URL(cfg.WORKER_URL);
+  if (
+    url.protocol !== 'https:' &&
+    !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname))
+  )
+    throw Error('Use HTTPS');
+  if (!cfg.BRIDGE_TOKEN || cfg.BRIDGE_TOKEN.length < 16) throw Error('Configure BRIDGE_TOKEN');
+  return async (path, body) => {
+    const res = await fetch(url.origin + '/api/bridge/' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: 'Bearer ' + cfg.BRIDGE_TOKEN },
+      body,
+      signal: AbortSignal.timeout(25000),
+      redirect: 'error',
+    });
+    if (!res.ok) throw Error('Worker HTTP ' + res.status);
+    return res.json();
+  };
+}
+
+export async function upload(event, cfg, call, state) {
+  const { thread, ...card } = event;
+  if (state.prepare('SELECT 1 FROM sent WHERE key=?').get(event.dedupe_key)) return;
+  const { body, type } = await makeCover(card, cfg);
+  const form = new FormData();
+  form.set('event', JSON.stringify(card));
+  form.set('media', new Blob([body], { type }), 'cover');
+  const { id } = await call('events', form);
+  state.prepare('INSERT OR IGNORE INTO sent VALUES(?,?,?)').run(card.dedupe_key, thread, id);
+  return id;
+}
+
+export async function receive(call, state, db, cfg) {
+  const { actions } = await call('actions');
+  for (const action of actions) {
+    const delivery = await deliver(action, state, db, cfg);
+    await call('actions/' + encodeURIComponent(action.id) + '/ack', JSON.stringify({ delivery }));
+    console.log('Decision:', delivery);
+  }
+}
+
+async function run(cfg) {
+  process.umask(0o077);
+  if (!cfg.PROJECTS?.trim()) throw Error('Set PROJECTS to project titles or *');
+  const interval = Number(cfg.POLL_SECONDS || 15) * 1000;
+  const backfill = Number(cfg.BACKFILL_MINUTES || 30) * 60000;
+  if (!Number.isFinite(interval) || interval < 5000 || !Number.isFinite(backfill) || backfill < 0)
+    throw Error('Invalid interval');
+  const dir = cfg.STATE_DIR || join(homedir(), '.config', 't3-swipe');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const db = openSource(cfg);
+  const state = journal(join(dir, 'bridge.sqlite'));
+  const call = api(cfg);
+  console.log('Bridge ready, delivery:', cfg.DRY_RUN === 'false' ? 'live' : 'dry run');
+  const initial = new Date(Date.now() - backfill).toISOString();
+  do {
+    try {
+      await receive(call, state, db, cfg);
+      const since = state.prepare('SELECT since FROM cursor WHERE id=1').get()?.since || initial;
+      const next = new Date(Date.now() - 60000).toISOString();
+      let count = 0;
+      for (const event of snapshot(db, cfg, since)) {
+        if (await upload(event, cfg, call, state)) count++;
+      }
+      state.prepare('INSERT OR REPLACE INTO cursor VALUES(1,?)').run(next);
+      if (count) console.log('Uploaded cards:', count);
+    } catch (err) {
+      console.error(
+        /^Worker HTTP \d+$/.test(err.message) ? err.message : 'Sync failed: ' + (err.code || err.name),
+      );
+      if (process.argv.includes('--once')) process.exitCode = 1;
+    }
+    if (process.argv.includes('--once')) break;
+    await delay(interval);
+  } while (true);
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href)
+  await run(process.env);

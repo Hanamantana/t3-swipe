@@ -1,0 +1,12 @@
+.env*
+!.env.example
+*.local.*
+*.sqlite*
+*.db*
+*.log
+.dev.vars*
+.wrangler/
+.audit/
+node_modules/
+dist/
+coverage/
