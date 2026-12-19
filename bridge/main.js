@@ -1,3 +1,4 @@
+import { webLink } from '../worker/public/thread-links.js';
 import { openOutbox } from '../mcp/outbox.js';
 import { questionFingerprint } from './questions.js';
 import { endpoints, subtitle } from './summarize.js';
@@ -66,7 +67,8 @@ export async function publishOutbox(outbox, cfg, call) {
     .filter(Boolean);
   let count = 0;
   for (const { event, media } of outbox.pending(5, projects)) {
-    const id = await publish(event, media, cfg, call);
+    const url = webLink(event.url, { environment: cfg.T3_ENVIRONMENT }) || '';
+    const id = await publish({ ...event, url }, media, cfg, call);
     if (!outbox.markUploaded(event.dedupe_key, id)) throw Error('Outbox binding mismatch');
     count++;
   }

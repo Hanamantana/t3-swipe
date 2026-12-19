@@ -1,3 +1,4 @@
+import { webLink } from '../worker/public/thread-links.js';
 import { createHash } from 'node:crypto';
 
 export const LIMITS = Object.freeze({
@@ -63,9 +64,8 @@ export function validateUrl(raw) {
     }
     return trimmed;
   }
-  if (parsed.protocol === 't3-thread:') {
-    const rest = trimmed.slice('t3-thread:'.length).replace(/^\/+/, '');
-    if (!rest) throw new Error('t3-thread url must include a thread identifier');
+  if (parsed.protocol === 't3-thread:' && webLink(trimmed, {environment: 'local'})) {
+    // The bridge resolves shorthand against its own T3 environment when publishing.
     return trimmed;
   }
   throw new Error('url must use https: or t3-thread: scheme');

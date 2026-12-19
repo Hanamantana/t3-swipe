@@ -22,7 +22,7 @@ try {
       'Details. '.repeat(32),
     media_url: '/api/media/demo',
     created_at: new Date().toISOString(),
-    url: 't3-thread://v2/test/thread',
+    url: 't3-thread://v2/test/mcp:demo',
   };
   const passcode = crypto.randomUUID();
   await page.route('**/*', async (route) => {
@@ -67,7 +67,9 @@ try {
     let el = document.querySelector('.card-media.is-loaded');
     return el && getComputedStyle(el).opacity === '1';
   });
-  assert.equal(await page.locator('.thread-link').first().getAttribute('href'), card.url);
+  const thread = page.locator('.thread-link').first();
+  assert.equal(await thread.getAttribute('href'), 'https://app.t3.codes/threads/test/mcp%3Ademo');
+  assert.equal(await thread.getAttribute('target'), null);
   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
   assert.equal(await page.locator('[data-control="primary"]').first().textContent(), 'Settle');
   const buttonGap = () =>

@@ -1,3 +1,4 @@
+import { threadLink } from '../worker/public/thread-links.js';
 import { cleanLine, cleanSummary } from './text.js';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -204,13 +205,6 @@ function loadPendingUserInputs(stmts, threadId, latestRun, pendingRows) {
   return entries;
 }
 
-function buildUrl(cfg, threadId) {
-  return (
-    (cfg.T3_LINK_PREFIX || 't3-thread://v2/' + cfg.T3_ENVIRONMENT + '/') +
-    encodeURIComponent(threadId).replaceAll('%3A', ':')
-  );
-}
-
 export function snapshot(db, cfg, since, threadId = null) {
   const projects = projectAllowlist(cfg);
   const threads = db
@@ -237,7 +231,7 @@ export function snapshot(db, cfg, since, threadId = null) {
     const baseProject = cleanLine(row.project, 180);
     const baseTitle = cleanLine(row.title, 256) || 'T3';
     const baseBranch = cleanLine(t.branch, 256);
-    const url = buildUrl(cfg, id);
+    const url = threadLink(cfg.T3_ENVIRONMENT, id, cfg.T3_LINK_PREFIX);
 
     for (const pq of pendingQuestions) {
       if (!pq.createdAt) continue;

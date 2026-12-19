@@ -22,7 +22,7 @@ const commonFields = {
   summary: z.string().trim().max(LIMITS.summary).describe('Card summary text (max 2000 chars)'),
   project: z.string().trim().min(1).max(LIMITS.project).describe('Project name'),
   branch: z.string().trim().max(LIMITS.branch).optional().describe('Optional git branch name'),
-  url: z.string().trim().max(LIMITS.url).optional().describe('Optional https:// or t3-thread: URL'),
+  url: z.string().trim().max(LIMITS.url).optional().describe('Optional HTTPS URL, preferably https://app.t3.codes/threads/<environment>/<thread> with each ID URL-encoded'),
   idempotency_key: z
     .string()
     .trim()

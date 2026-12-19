@@ -47,7 +47,7 @@ All write tools accept common metadata:
 - `summary` (string, `0–2000` chars, required)
 - `project` (string, `1–180` chars, required)
 - `branch` (string, `<= 180` chars, optional)
-- `url` (string, `<= 2000` chars, optional — must be empty, `https://...` without embedded credentials, or `t3-thread:...`)
+- `url` (string, `<= 2000` chars, optional — must be empty, `https://...` without embedded credentials, or a legacy `t3-thread:...` link that the bridge converts to HTTPS). Prefer `https://app.t3.codes/threads/<environment>/<thread>` with each ID URL-encoded separately.
 - `idempotency_key` (string, `1–256` chars, optional — scoped to `MCP_CLIENT_ID`)
 
 All write tools return immediately with `{ duplicate, id, card_id, state, type, status, ... }` and never block waiting for a user reply.

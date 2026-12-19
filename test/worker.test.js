@@ -94,6 +94,13 @@ test('Private D1/R2 roundtrip and principal isolation', async (t) => {
   const { events } = await (await call('/api/events', owner)).json();
   assert.equal(events.length, 1);
   assert.equal(events[0].subtitle, 'Short');
+  assert.equal(events[0].url, data.url);
+  // Old D1 rows remain usable without waiting for the thread to change again.
+  await env.DB.prepare('UPDATE events SET url=? WHERE id=?')
+    .bind('t3-thread://v2/test/mcp:demo', id)
+    .run();
+  const legacyFeed = await (await call('/api/events', owner)).json();
+  assert.equal(legacyFeed.events[0].url, 'https://app.t3.codes/threads/test/mcp%3Ademo');
   assert.equal((await call(events[0].media_url)).status, 401);
   const media = await call(events[0].media_url, owner);
   assert.match(media.headers.get('content-security-policy'), /sandbox/);

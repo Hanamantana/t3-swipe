@@ -1,3 +1,4 @@
+import { webLink } from './public/thread-links.js';
 const string = (value) => typeof value === 'string';
 const within = (n, length) => Number.isInteger(n) && n >= 0 && n < length;
 export const keyPattern = /^[a-f0-9]{64}$/;
@@ -80,6 +81,7 @@ export function cardFromRow({ media_count, interaction, review, ...event }) {
   const media_url = '/api/media/' + event.id;
   return {
     ...event,
+    url: webLink(event.url) || '',
     media_url,
     media_urls: Array.from({ length: media_count }, (_, i) => (i ? media_url + '/' + i : media_url)),
     interaction: interaction && JSON.parse(interaction),

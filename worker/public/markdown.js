@@ -1,3 +1,4 @@
+import { webLink, isT3Link } from './thread-links.js';
 import { lexer } from './marked.js';
 
 // Only construct known elements. In particular, never parse HTML, fetch embedded
@@ -27,22 +28,11 @@ function appendTokens(parent, tokens) {
     if (type === 'list') tag = token.ordered ? 'ol' : 'ul';
     if (type === 'heading') tag = token.depth <= 2 ? 'h3' : 'h4';
     if (type === 'link') {
-      let url;
-      try {
-        url = new URL(token.href);
-      } catch {
-        /* Render the label alone. */
-      }
-      const safe =
-        url &&
-        ['https:', 'http:', 't3-thread:'].includes(url.protocol) &&
-        !url.username &&
-        !url.password &&
-        !token.href.includes('[redacted]');
-      const el = document.createElement(safe ? 'a' : 'span');
-      if (safe) {
-        el.href = url.href;
-        el.target = '_blank';
+      const href = token.href.includes('[redacted]') ? null : webLink(token.href, { allowHttp: true });
+      const el = document.createElement(href ? 'a' : 'span');
+      if (href) {
+        el.href = href;
+        if (!isT3Link(href)) el.target = '_blank';
         el.rel = 'noreferrer noopener';
       }
       appendTokens(el, token.tokens);

@@ -1,3 +1,4 @@
+import { webLink, isT3Link } from './thread-links.js';
 import { mountDecision } from './decisions.js';
 import { localize, language, t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
@@ -157,19 +158,6 @@ function safeRelativeMediaUrl(raw) {
     const resolved = new URL(trimmed, window.location.origin);
     if (resolved.origin !== window.location.origin) return null;
     return `${resolved.pathname}${resolved.search}${resolved.hash}`;
-  } catch {
-    return null;
-  }
-}
-
-function safeExternalUrl(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const resolved = new URL(trimmed, window.location.origin);
-    if (resolved.protocol !== 't3-thread:' && resolved.protocol !== 'https:') return null;
-    return resolved.href;
   } catch {
     return null;
   }
@@ -491,7 +479,7 @@ function normalizeEvent(raw) {
     branch: typeof raw?.branch === 'string' ? raw.branch.trim() : '',
     status,
     summary: typeof raw?.summary === 'string' ? raw.summary.trim() : '',
-    url: safeExternalUrl(raw?.url),
+    url: webLink(raw?.url),
     created_at: typeof raw?.created_at === 'string' ? raw.created_at : '',
     subtitle: typeof raw?.subtitle === 'string' ? raw.subtitle : '',
     decisionKind: raw?.decision_kind,
@@ -745,6 +733,8 @@ function updateCardContent(ref, event) {
   if (event.url) {
     ref.linkEl.hidden = false;
     ref.linkEl.href = event.url;
+    if (isT3Link(event.url)) ref.linkEl.removeAttribute('target');
+    else ref.linkEl.target = '_blank';
   } else {
     ref.linkEl.hidden = true;
     ref.linkEl.removeAttribute('href');
@@ -949,7 +939,6 @@ function buildCardElement(event) {
 
   const linkEl = document.createElement('a');
   linkEl.className = 'thread-link';
-  linkEl.target = '_blank';
   linkEl.rel = 'noopener noreferrer';
   linkEl.append(createIcon('external', 15));
   const linkText = document.createElement('span');

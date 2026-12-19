@@ -28,6 +28,7 @@ test('v2 projections, allowlist, question association, PR and error', () => {
   const [e] = events();
   assert.equal(e.status, 'turn_completed');
   assert.equal(e.branch, 'topic');
+  assert.equal(e.url, 'https://app.t3.codes/threads/demo/demo');
   assert.doesNotMatch(e.summary, /hidden/);
   assert.equal(e.dedupe_key, events()[0].dedupe_key);
   db.exec(

@@ -1,3 +1,4 @@
+import { webLink } from './public/thread-links.js';
 import { validInteraction, normalizeAnswer, cardFromRow, keyPattern } from './interaction.js';
 import { preferences, providers, saveSummary } from './preferences.js';
 import { bearer, owner } from './auth.js';
@@ -28,9 +29,7 @@ async function ingest(req, { DB, MEDIA }) {
       (validText(e.summary, 2000) || (e.interaction?.source === 'mcp' && e.summary === '')) &&
       (e.subtitle == null || validText(e.subtitle, 700)) &&
       ((e.interaction?.source === 'mcp' && e.url === '') ||
-        (validText(e.url, 2048) &&
-          URL.canParse(e.url) &&
-          ['https:', 't3-thread:'].includes(new URL(e.url).protocol))) &&
+        (validText(e.url, 2048) && webLink(e.url))) &&
       validText(e.created_at, 40) &&
       Number.isFinite(Date.parse(e.created_at)),
   );
@@ -83,7 +82,7 @@ async function ingest(req, { DB, MEDIA }) {
       e.title,
       e.branch,
       e.status,
-      e.url,
+      webLink(e.url) || '',
       e.summary,
       new Date(e.created_at).toISOString(),
       key,
