@@ -13,10 +13,12 @@
     "dev": "wrangler dev --local -c wrangler.local.toml",
     "deploy": "wrangler deploy -c wrangler.local.toml",
     "migrate": "wrangler d1 migrations apply DB --remote -c wrangler.local.toml",
-    "test:ui": "node scripts/test-ui.js"
+    "test:ui": "node scripts/test-ui.js",
+    "prepare": "node scripts/prepare-ui.js"
   },
   "dependencies": {
-    "jose": "^6.3.1"
+    "jose": "^6.3.1",
+    "marked": "^18.4.2"
   },
   "devDependencies": {
     "miniflare": "^5.20261216.0",

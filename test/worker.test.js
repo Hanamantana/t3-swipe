@@ -13,6 +13,7 @@ const data = {
   status: 'turn_completed',
   url: 'https://example.org/thread',
   summary: 'Done',
+  subtitle: 'Short',
   created_at: new Date().toISOString(),
   dedupe_key: 'a'.repeat(64),
 };
@@ -41,10 +42,11 @@ test('Private D1/R2 roundtrip and principal isolation', async (t) => {
     BRIDGE_TOKEN: bridge,
     PASSCODE: owner,
   };
-  for (const sql of readFileSync('worker/migrations/0001.sql', 'utf8')
-    .split(';')
-    .filter((s) => s.trim()))
-    await env.DB.prepare(sql).run();
+  for (const file of ['0001', '0002'])
+    for (const sql of readFileSync('worker/migrations/' + file + '.sql', 'utf8')
+      .split(';')
+      .filter((s) => s.trim()))
+      await env.DB.prepare(sql).run();
   const call = (path, token, body) =>
     worker.fetch(
       new Request('https://example.org' + path, {
@@ -61,6 +63,22 @@ test('Private D1/R2 roundtrip and principal isolation', async (t) => {
   assert.equal((await call('/health')).status, 200);
   assert.equal((await call('/api/events', bridge)).status, 401);
   assert.equal((await call('/api/bridge/actions', owner)).status, 401);
+  const settings = '/api/settings';
+  const endpoint = 'https://example.org/v1';
+  const pref = { enabled: true, limit: 90, url: endpoint, model: 'short' };
+  assert.equal((await call(settings, bridge)).status, 401);
+  assert.equal((await call(settings, owner, pref)).status, 400);
+  assert.equal(
+    (await call('/api/bridge/providers', bridge, { urls: [endpoint], suggestion: 'fast' })).status,
+    200,
+  );
+  assert.equal((await (await call(settings, owner)).json()).enabled, false);
+  assert.equal((await call(settings, owner, { ...pref, limit: 999 })).status, 400);
+  assert.equal((await call(settings, owner, pref)).status, 200);
+  assert.deepEqual((await (await call('/api/bridge/actions', bridge)).json()).settings, {
+    ...pref,
+    urls: [endpoint],
+  });
   const ingest = '/api/bridge/events';
   assert.equal((await call(ingest, bridge, form({ ...data, url: 'javascript:alert(1)' }))).status, 400);
   const first = await call(ingest, bridge, form());
@@ -69,6 +87,7 @@ test('Private D1/R2 roundtrip and principal isolation', async (t) => {
   assert.equal((await (await call(ingest, bridge, form())).json()).id, id);
   const { events } = await (await call('/api/events', owner)).json();
   assert.equal(events.length, 1);
+  assert.equal(events[0].subtitle, 'Short');
   assert.equal((await call(events[0].media_url)).status, 401);
   const media = await call(events[0].media_url, owner);
   assert.match(media.headers.get('content-security-policy'), /sandbox/);

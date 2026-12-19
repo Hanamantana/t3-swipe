@@ -1,11 +1,13 @@
 'use strict';
 
-const CACHE_NAME = 't3-swipe-shell-v3';
+const CACHE_NAME = 't3-swipe-shell-v4';
 
 const SHELL_ASSETS = [
   '/',
-  '/styles.css',
-  '/app.js',
+  '/feed.css',
+  '/feed.js',
+  '/markdown.js',
+  '/marked.js',
   '/manifest.webmanifest',
   '/icons/icon.svg',
   '/icons/icon-maskable.svg',
@@ -56,31 +58,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request).catch(async () => {
-        const cache = await caches.open(CACHE_NAME);
-        return (await cache.match('/')) || Response.error();
-      }),
-    );
-    return;
-  }
-
-  if (!SHELL_PATHS.has(url.pathname)) {
-    return;
-  }
-
-  event.respondWith(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      const cached = await cache.match(url.pathname);
-      if (cached) {
-        return cached;
-      }
+  const path = request.mode === 'navigate' ? '/' : url.pathname;
+  if (!SHELL_PATHS.has(path)) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    try {
       const response = await fetch(request);
-      if (response.ok && response.type === 'basic') {
-        cache.put(url.pathname, response.clone());
+      if (response.ok && response.type === 'basic' && !response.redirected &&
+          !response.headers.get('cache-control')?.includes('no-store')) {
+        await cache.put(path, response.clone());
       }
       return response;
-    }),
-  );
+    } catch {
+      return (await cache.match(path)) || Response.error();
+    }
+  })());
 });

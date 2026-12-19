@@ -1,3 +1,4 @@
+import { preferences, providers, saveSummary } from './preferences.js';
 import { bearer, owner } from './auth.js';
 
 const uuid = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -24,6 +25,7 @@ async function ingest(req, { DB, MEDIA }) {
       e.branch.length <= 256 &&
       statuses.includes(e.status) &&
       validText(e.summary, 2000) &&
+      (e.subtitle == null || validText(e.subtitle, 700)) &&
       validText(e.url, 2048) &&
       URL.canParse(e.url) &&
       ['https:', 't3-thread:'].includes(new URL(e.url).protocol) &&
@@ -42,7 +44,7 @@ async function ingest(req, { DB, MEDIA }) {
   const key = 'covers/' + id;
   await MEDIA.put(key, await media.arrayBuffer(), { httpMetadata: { contentType: media.type } });
   const result = await DB.prepare(
-    'INSERT INTO events (id,dedupe_key,project,title,branch,status,url,summary,created_at,media_key) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING',
+    'INSERT INTO events (id,dedupe_key,project,title,branch,status,url,summary,created_at,media_key,subtitle) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING',
   )
     .bind(
       id,
@@ -55,6 +57,7 @@ async function ingest(req, { DB, MEDIA }) {
       e.summary,
       new Date(e.created_at).toISOString(),
       key,
+      e.subtitle ?? null,
     )
     .run();
   if (result.meta.changes) return json({ id }, 201);
@@ -88,12 +91,16 @@ async function decision(req, DB) {
 async function bridge(req, path, env) {
   const { DB } = env;
   check(await bearer(req, env.BRIDGE_TOKEN), 401);
+  if (path === '/api/bridge/providers' && req.method === 'POST') {
+    check(await providers(DB, await req.json()));
+    return json({ ok: true });
+  }
   if (path === '/api/bridge/events' && req.method === 'POST') return ingest(req, env);
   if (path === '/api/bridge/actions' && req.method === 'GET') {
     const { results } = await DB.prepare(
       `SELECT a.id,a.kind,a.text,a.event_id,e.dedupe_key FROM actions a JOIN events e ON e.id=a.event_id WHERE a.delivery='queued' ORDER BY a.created_at LIMIT 30`,
     ).all();
-    return json({ actions: results });
+    return json({ actions: results, settings: await preferences(DB) });
   }
   const match = path.match(/^\/api\/bridge\/actions\/([a-f0-9-]+)\/ack$/);
   if (match && req.method === 'POST') {
@@ -119,17 +126,22 @@ async function route(req, env) {
   }
   if (path.startsWith('/api/bridge/') || path === '/api/bridge') return bridge(req, path, env);
   if (path.startsWith('/api/') || env.AUTH_MODE !== 'passcode') check(await owner(req, env), 401);
+  if (path === '/api/settings' && req.method === 'GET') return json(await preferences(env.DB));
   if (path === '/api/events' && req.method === 'GET') {
     const { results } = await env.DB.prepare(
-      `SELECT e.id,e.title,e.project,e.branch,e.status,e.url,e.summary,e.created_at,a.delivery,'/api/media/'||e.id AS media_url
+      `SELECT e.id,e.title,e.project,e.branch,e.status,e.url,e.summary,e.subtitle,e.created_at,a.delivery,'/api/media/'||e.id AS media_url
  FROM events e LEFT JOIN actions a ON a.event_id=e.id
  ORDER BY e.created_at DESC LIMIT 150`,
     ).all();
     return json({ events: results });
   }
-  if (path === '/api/actions' && req.method === 'POST') {
+  if (['/api/actions', '/api/settings'].includes(path) && req.method === 'POST') {
     check(!req.headers.has('origin') || req.headers.get('origin') === url.origin, 403);
     check(req.headers.get('content-type')?.split(';')[0] === 'application/json', 415);
+    if (path === '/api/settings') {
+      check(await saveSummary(env.DB, await req.json()));
+      return json(await preferences(env.DB));
+    }
     return decision(req, env.DB);
   }
   if (path.startsWith('/api/media/') && req.method === 'GET') {

@@ -18,8 +18,8 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
-    <link rel="stylesheet" href="/styles.css" />
-    <script type="module" src="/app.js"></script>
+    <link rel="stylesheet" href="/feed.css" />
+    <script type="module" src="/feed.js"></script>
   </head>
   <body>
     <div class="desktop-stage">
@@ -44,26 +44,31 @@
 
       <div class="device-frame" id="app-root">
         <header class="topbar" id="topbar">
-          <button type="button" class="pill-button" id="filter-toggle" aria-haspopup="dialog" aria-controls="filter-dialog">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="4" y1="7" x2="20" y2="7" />
-              <line x1="7" y1="12" x2="17" y2="12" />
-              <line x1="10" y1="17" x2="14" y2="17" />
+          <button type="button" class="filter-button" id="filter-toggle" aria-haspopup="dialog" aria-controls="filter-dialog" aria-label="Фильтры">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 7h3m5 0h10M3 17h10m5 0h3"/>
+              <circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>
             </svg>
-            <span id="filter-label">Фильтры</span>
-            <span class="filter-count" id="filter-count" hidden>0</span>
+            <span class="filter-count" id="filter-count" hidden></span>
           </button>
-
           <div class="topbar-center">
             <span class="position-counter" id="position-counter" aria-live="polite" hidden>0 / 0</span>
           </div>
 
-          <button type="button" class="icon-pill" id="refresh-button" aria-label="Обновить ленту" title="Обновить ленту">
-            <svg class="refresh-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <div class="toolbar-end">
+          <button type="button" class="refresh-button" id="refresh-button" aria-label="Обновить ленту" title="Обновить ленту">
+            <svg class="refresh-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-2.64-6.36" />
               <polyline points="21 3 21 9 15 9" />
             </svg>
           </button>
+          <button type="button" class="settings-button" id="settings-toggle" aria-label="Настройки" aria-haspopup="dialog" aria-controls="settings-dialog">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+              <path d="m9.5 4 .7-2h3.6l.7 2 2 .9 2-.9 2.5 2.6-.8 2 .8 2 2 .7v3.5l-2 .7-.8 2 .8 2-2.5 2.5-2-.8-2 .8-.7 2h-3.6l-.7-2-2-.8-2 .8L3 19.5l.8-2-.8-2-2-.7v-3.5l2-.7.8-2-.8-2L5.5 4l2 .9Z" transform="translate(1 .15) scale(.917)"/>
+              <circle cx="12" cy="12" r="3.5"/>
+            </svg>
+          </button>
+          </div>
         </header>
 
         <main class="feed" id="feed" tabindex="0" aria-label="Лента событий"></main>
@@ -158,46 +163,72 @@
         <div class="toast-region" id="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
         <dialog class="bottom-sheet" id="filter-dialog" aria-labelledby="filter-dialog-title">
-          <div class="sheet-handle" aria-hidden="true"></div>
           <div class="sheet-header">
             <h2 class="sheet-title" id="filter-dialog-title">Фильтры</h2>
-            <button type="button" class="sheet-close" id="filter-close" aria-label="Закрыть фильтры">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
+            <button type="button" id="filter-reset">Сбросить</button>
+            <button type="button" class="sheet-close" id="filter-close" aria-label="Закрыть фильтры"></button>
           </div>
-          <div class="sheet-body">
-            <fieldset class="filter-group">
-              <legend class="filter-legend">Статус</legend>
-              <div class="chip-grid" id="status-filter-chips"></div>
-            </fieldset>
+          <label class="project-row">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
+            </svg>
+            Проект
+            <select id="project-filter" aria-label="Проект"></select>
+            <svg width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m5 6 3-3 3 3m-6 4 3 3 3-3"/>
+            </svg>
+          </label>
+          <fieldset id="status-options">
+            <legend class="visually-hidden">Статус</legend>
+          </fieldset>
+          <label class="filter-toggle-row" hidden>
+            Показать обработанные
+            <input type="checkbox" id="show-completed-toggle" class="toggle-input" />
+          </label>
+          <button type="button" class="primary-button" id="filter-apply"></button>
+        </dialog>
 
-            <fieldset class="filter-group">
-              <legend class="filter-legend">Проект</legend>
-              <div class="chip-grid" id="project-filter-chips"></div>
-            </fieldset>
-
-            <div class="filter-toggle-row">
-              <label class="toggle-label" for="show-completed-toggle">
-                <span>Показать завершённые</span>
-                <span class="toggle-hint" id="hidden-completed-hint"></span>
+        <dialog class="bottom-sheet" id="settings-dialog" aria-labelledby="settings-heading">
+          <div class="sheet-header">
+            <h2 class="sheet-title" id="settings-heading">Настройки</h2>
+            <button type="button" class="sheet-close" id="settings-close" aria-label="Закрыть настройки"></button>
+          </div>
+          <form id="settings-form">
+            <label class="summary-switch">
+              Сжимать описания с ИИ
+              <input type="checkbox" class="toggle-input" id="ai-enabled" />
+            </label>
+            <p class="setting-note">Модель получит текст новых ответов. Вопросы останутся без изменений.</p>
+            <fieldset id="ai-fields">
+              <label>Адрес API
+                <input class="text-input" type="url" list="approved-urls" autocomplete="off" id="ai-url" placeholder="https://example.org/v1" required />
               </label>
-              <input type="checkbox" id="show-completed-toggle" class="toggle-input" />
-            </div>
-          </div>
-          <div class="sheet-footer">
-            <button type="button" class="secondary-button" id="filter-reset">Сбросить</button>
-            <button type="button" class="primary-button" id="filter-apply">Готово</button>
-          </div>
+              <datalist id="approved-urls"></datalist>
+              <label>Модель
+                <input class="text-input" id="ai-model" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="150" />
+              </label>
+              <label class="limit-row">Лимит символов
+                <input class="text-input" id="ai-limit" type="number" inputmode="numeric" required min="40" max="700" />
+              </label>
+            </fieldset>
+            <p class="setting-note" id="ai-note">Адреса и ключи задаются на компьютере с T3.</p>
+            <p class="inline-error" id="ai-error" role="alert" hidden></p>
+            <button type="submit" class="primary-button" id="settings-save">Сохранить</button>
+          </form>
           <div class="sheet-auth-footer" id="signout-row" hidden>
             <button type="button" class="text-button" id="signout-button">Сбросить код доступа</button>
           </div>
         </dialog>
 
+        <dialog class="bottom-sheet" id="reader" aria-labelledby="reader-title">
+          <div class="sheet-header">
+            <h2 class="sheet-title" id="reader-title"></h2>
+            <button type="button" class="sheet-close" id="reader-close" aria-label="Закрыть текст"></button>
+          </div>
+          <div class="markdown" id="reader-content"></div>
+        </dialog>
+
         <dialog class="bottom-sheet" id="comment-dialog" aria-labelledby="comment-dialog-title">
-          <div class="sheet-handle" aria-hidden="true"></div>
           <div class="sheet-header">
             <h2 class="sheet-title" id="comment-dialog-title">Комментарий</h2>
             <button type="button" class="sheet-close" id="comment-close" aria-label="Закрыть окно ответа">
@@ -208,7 +239,7 @@
             </button>
           </div>
           <form id="comment-form" class="sheet-body" novalidate>
-            <p class="comment-target" id="comment-target"></p>
+            <div class="comment-target markdown" id="comment-target"></div>
             <p class="comment-hint" id="comment-hint" hidden>Для этого события нужен явный ответ вместо быстрого подтверждения.</p>
             <div class="chip-grid" id="quick-chips" role="group" aria-label="Быстрые ответы"></div>
             <label class="field-label" for="comment-input" id="comment-input-label">Сообщение</label>

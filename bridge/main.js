@@ -1,3 +1,4 @@
+import { endpoints, subtitle } from './summarize.js';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
@@ -28,9 +29,10 @@ export function api(cfg) {
   };
 }
 
-export async function upload(event, cfg, call, state) {
-  const { thread, ...card } = event;
+export async function upload(event, cfg, call, state, settings) {
+  const { thread, sourceText, ...card } = event;
   if (state.prepare('SELECT 1 FROM sent WHERE key=?').get(event.dedupe_key)) return;
+  card.subtitle = await subtitle(event, settings, cfg);
   const { body, type } = await makeCover(card, cfg);
   const form = new FormData();
   form.set('event', JSON.stringify(card));
@@ -41,12 +43,13 @@ export async function upload(event, cfg, call, state) {
 }
 
 export async function receive(call, state, db, cfg) {
-  const { actions } = await call('actions');
+  const { actions, settings } = await call('actions');
   for (const action of actions) {
     const delivery = await deliver(action, state, db, cfg);
     await call('actions/' + encodeURIComponent(action.id) + '/ack', JSON.stringify({ delivery }));
     console.log('Decision:', delivery);
   }
+  return settings;
 }
 
 async function run(cfg) {
@@ -63,14 +66,19 @@ async function run(cfg) {
   const call = api(cfg);
   console.log('Bridge ready, delivery:', cfg.DRY_RUN === 'false' ? 'live' : 'dry run');
   const initial = new Date(Date.now() - backfill).toISOString();
+  let published = false;
   do {
     try {
-      await receive(call, state, db, cfg);
+      const settings = await receive(call, state, db, cfg);
+      if (!published) {
+        await call('providers', JSON.stringify(endpoints(cfg)));
+        published = true;
+      }
       const since = state.prepare('SELECT since FROM cursor WHERE id=1').get()?.since || initial;
       const next = new Date(Date.now() - 60000).toISOString();
       let count = 0;
       for (const event of snapshot(db, cfg, since)) {
-        if (await upload(event, cfg, call, state)) count++;
+        if (await upload(event, cfg, call, state, settings)) count++;
       }
       state.prepare('INSERT OR REPLACE INTO cursor VALUES(1,?)').run(next);
       if (count) console.log('Uploaded cards:', count);

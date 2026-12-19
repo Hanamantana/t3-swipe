@@ -1,3 +1,5 @@
+import { renderMarkdown } from './markdown.js';
+
 const TOKEN_STORAGE_KEY = 't3_swipe_token';
 
 const STATUS_META = {
@@ -34,11 +36,7 @@ const state = {
   events: [],
   projects: [],
   activeEventId: null,
-  filters: {
-    project: 'all',
-    status: 'all',
-    showCompleted: false,
-  },
+  filters: defaultFilters(),
   initialLoadDone: false,
   hiddenCompletedIds: new Set(),
   sessionDecisions: new Map(), // eventId -> { delivery, kind, text, at }
@@ -53,7 +51,6 @@ const state = {
 const dom = {
   topbar: document.getElementById('topbar'),
   filterToggle: document.getElementById('filter-toggle'),
-  filterLabel: document.getElementById('filter-label'),
   filterCount: document.getElementById('filter-count'),
   positionCounter: document.getElementById('position-counter'),
   refreshButton: document.getElementById('refresh-button'),
@@ -78,10 +75,14 @@ const dom = {
   filterClose: document.getElementById('filter-close'),
   filterReset: document.getElementById('filter-reset'),
   filterApply: document.getElementById('filter-apply'),
-  statusFilterChips: document.getElementById('status-filter-chips'),
-  projectFilterChips: document.getElementById('project-filter-chips'),
+  statusOptions: document.getElementById('status-options'),
+  projectFilter: document.getElementById('project-filter'),
   showCompletedToggle: document.getElementById('show-completed-toggle'),
-  hiddenCompletedHint: document.getElementById('hidden-completed-hint'),
+  settings: document.getElementById('settings-dialog'),
+  reader: document.getElementById('reader'),
+  readerTitle: document.getElementById('reader-title'),
+  readerContent: document.getElementById('reader-content'),
+  readerClose: document.getElementById('reader-close'),
   signoutRow: document.getElementById('signout-row'),
   signoutButton: document.getElementById('signout-button'),
   commentDialog: document.getElementById('comment-dialog'),
@@ -470,6 +471,7 @@ function normalizeEvent(raw) {
     summary: typeof raw?.summary === 'string' ? raw.summary.trim() : '',
     url: safeExternalUrl(raw?.url),
     created_at: typeof raw?.created_at === 'string' ? raw.created_at : '',
+    subtitle: typeof raw?.subtitle === 'string' ? raw.subtitle : '',
     media_url: safeRelativeMediaUrl(raw?.media_url),
     delivery,
   };
@@ -505,15 +507,15 @@ function getHiddenCompletedCount() {
   return count;
 }
 
-function getVisibleEvents() {
+function getVisibleEvents(filters = state.filters) {
   return state.events.filter((event) => {
-    if (!state.filters.showCompleted && state.hiddenCompletedIds.has(event.id)) {
+    if (!filters.showCompleted && state.hiddenCompletedIds.has(event.id)) {
       return false;
     }
-    if (state.filters.project !== 'all' && event.project !== state.filters.project) {
+    if (filters.project !== 'all' && event.project !== filters.project) {
       return false;
     }
-    if (state.filters.status !== 'all' && event.status !== state.filters.status) {
+    if (filters.status !== 'all' && event.status !== filters.status) {
       return false;
     }
     return true;
@@ -644,7 +646,14 @@ function updateCardContent(ref, event) {
 
   ref.titleEl.textContent = event.title;
   ref.summaryEl.hidden = !event.summary;
-  ref.summaryEl.textContent = event.summary;
+  const preview = event.subtitle || event.summary;
+  if (ref.summaryText !== preview) {
+    ref.summaryText = preview;
+    if (event.subtitle) ref.summaryEl.textContent = preview;
+    else renderMarkdown(ref.summaryEl, preview);
+    ref.summaryEl.dataset.short = String(Boolean(event.subtitle));
+    if (event.subtitle) ref.readMore.hidden = false;
+  }
 
   if (event.url) {
     ref.linkEl.hidden = false;
@@ -743,6 +752,34 @@ function updateCardContent(ref, event) {
   }
 }
 
+const summaryObserver = new ResizeObserver((entries) => {
+  for (const { target } of entries) {
+    const clipped = target.scrollHeight > target.clientHeight + 1;
+    target.classList.toggle('clipped', clipped);
+    target.parentElement.querySelector('.read-more').hidden = !clipped && target.dataset.short !== 'true';
+    for (const link of target.querySelectorAll('a')) {
+      link.tabIndex = link.offsetTop + link.offsetHeight > target.clientHeight ? -1 : 0;
+    }
+  }
+});
+
+function statusIcon(status) {
+  const paths = {
+    all: 'M3 5h18M3 12h18M3 19h18',
+    turn_completed: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12l2.7 2.7L16.5 9',
+    pending_question: 'M21 11a8.5 8.5 0 0 1-9 8.5 10 10 0 0 1-4-.8L3 21l1.3-5.3A8.6 8.6 0 0 1 3 11a9 8.5 0 0 1 18 0ZM9.6 8.5C10 5.8 14.3 6 14.3 8.6c0 1.8-2.3 1.7-2.3 3.5M12 15h.01',
+    pr_ready: 'M8 5.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM5.5 8v8m2.5 2.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm13 0a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm-2.5-2.5V9q0-3.5-3.5-3.5h-3M15 2.5l-3 3 3 3',
+    error: 'M10.3 4a2 2 0 0 1 3.4 0L22 18a2 2 0 0 1-1.7 3H3.7A2 2 0 0 1 2 18ZM12 9v4M12 17h.01',
+  };
+  const svg = createSvgElement('svg', {
+    viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8,
+    'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+    'data-kind': status, width: 18, height: 18,
+  });
+  svg.append(createSvgElement('path', {d: paths[status]}));
+  return svg;
+}
+
 function buildCardElement(event) {
   const root = document.createElement('article');
   root.className = 'event-card';
@@ -795,11 +832,8 @@ function buildCardElement(event) {
   const statusBadge = document.createElement('span');
   statusBadge.className = 'status-badge';
   statusBadge.dataset.status = event.status;
-  const statusDot = document.createElement('span');
-  statusDot.className = 'status-dot';
-  statusDot.setAttribute('aria-hidden', 'true');
   const statusLabel = document.createElement('span');
-  statusBadge.append(statusDot, statusLabel);
+  statusBadge.append(statusIcon(event.status), statusLabel);
 
   const projectEl = document.createElement('span');
   projectEl.className = 'meta-project';
@@ -807,13 +841,16 @@ function buildCardElement(event) {
   const branchEl = document.createElement('span');
   branchEl.className = 'meta-branch';
 
-  metaRow.append(statusBadge, projectEl, branchEl);
+  const location = document.createElement('span');
+  location.className = 'card-location';
+  location.append(projectEl, branchEl);
+  metaRow.append(statusBadge, location);
 
   const titleEl = document.createElement('h2');
   titleEl.className = 'card-title';
 
-  const summaryEl = document.createElement('p');
-  summaryEl.className = 'card-summary';
+  const summaryEl = document.createElement('div');
+  summaryEl.className = 'card-summary markdown';
 
   const linkRow = document.createElement('div');
   linkRow.className = 'card-link-row';
@@ -830,7 +867,22 @@ function buildCardElement(event) {
   const timeEl = document.createElement('time');
   timeEl.className = 'card-time';
 
-  linkRow.append(linkEl, timeEl);
+  const readMore = document.createElement('button');
+  readMore.type = 'button';
+  readMore.className = 'read-more';
+  readMore.textContent = 'Читать дальше';
+  readMore.hidden = true;
+  readMore.addEventListener('click', () => {
+    const current = getEventById(event.id);
+    if (!current) return;
+    dom.readerTitle.textContent = current.title;
+    renderMarkdown(dom.readerContent, current.summary);
+    dom.reader.showModal();
+    dom.reader.scrollTop = 0;
+  });
+  linkRow.append(readMore, linkEl);
+  metaRow.append(timeEl);
+  summaryObserver.observe(summaryEl);
 
   const actionDock = document.createElement('div');
   actionDock.className = 'action-dock';
@@ -878,6 +930,7 @@ function buildCardElement(event) {
     branchEl,
     titleEl,
     summaryEl,
+    readMore,
     linkEl,
     timeEl,
     approveCueLabel,
@@ -1126,6 +1179,7 @@ function reconcileFeed({ preservePosition = true } = {}) {
   // Remove stale card nodes
   for (const [id, ref] of state.cardRefs.entries()) {
     if (!visibleIds.has(id)) {
+      summaryObserver.unobserve(ref.summaryEl);
       ref.root.remove();
       state.cardRefs.delete(id);
     }
@@ -1152,11 +1206,11 @@ function reconcileFeed({ preservePosition = true } = {}) {
   observeFeedCards();
 
   // Keep user's anchored card position
-  let targetId = prevActiveId && visibleIds.has(prevActiveId) ? prevActiveId : visible[0].id;
+  const targetId = preservePosition && prevActiveId && visibleIds.has(prevActiveId) ? prevActiveId : visible[0].id;
   state.activeEventId = targetId;
   const targetRef = state.cardRefs.get(targetId);
-  if (preservePosition && targetRef) {
-    dom.feed.scrollTo({ top: targetRef.root.offsetTop, behavior: 'auto' });
+  if (targetRef) {
+    dom.feed.scrollTo({ top: targetRef.root.offsetTop, behavior: 'instant' });
   }
 
   restoreFocusSnapshot(focusSnap);
@@ -1319,7 +1373,6 @@ async function loadEvents({ isRefresh = false, quiet = false } = {}) {
     }
 
     state.authRequired = false;
-    renderFilterChips();
     reconcileFeed({ preservePosition: isRefresh });
     if (isRefresh && !quiet) {
       showToast('Лента обновлена', 'neutral');
@@ -1353,62 +1406,58 @@ async function loadEvents({ isRefresh = false, quiet = false } = {}) {
 
 /* ---------- Filters dialog ---------- */
 
-function renderFilterChips() {
-  // Status chips
-  dom.statusFilterChips.replaceChildren();
-  const statusOptions = [
-    { value: 'all', label: 'Все' },
-    ...STATUS_ORDER.map((status) => ({ value: status, label: STATUS_META[status].label })),
-  ];
-  for (const opt of statusOptions) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'chip-button';
-    btn.textContent = opt.label;
-    btn.setAttribute('aria-pressed', String(state.filters.status === opt.value));
-    btn.addEventListener('click', () => {
-      state.filters.status = opt.value;
-      renderFilterChips();
-      reconcileFeed({ preservePosition: false });
-    });
-    dom.statusFilterChips.append(btn);
+function defaultFilters() {
+  return { status: 'all', project: 'all', showCompleted: false };
+}
+
+function selectedFilters() {
+  return {
+    status: dom.statusOptions.querySelector(':checked').value,
+    project: dom.projectFilter.value,
+    showCompleted: dom.showCompletedToggle.checked,
+  };
+}
+
+function populateFilters(filters) {
+  dom.projectFilter.replaceChildren(new Option('Все проекты', 'all'));
+  for (const project of state.projects) dom.projectFilter.add(new Option(project, project));
+  dom.projectFilter.value = filters.project;
+  if (!dom.statusOptions.querySelector('input')) {
+    for (const status of ['all', ...STATUS_ORDER]) {
+      const row = document.createElement('label');
+      row.className = 'status-option';
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'status';
+      radio.value = status;
+      const name = document.createElement('span');
+      name.textContent = status === 'all' ? 'Все события' : STATUS_META[status].label;
+      const count = document.createElement('span');
+      count.className = 'row-count';
+      row.append(radio, statusIcon(status), name, count, createIcon('check', 17));
+      dom.statusOptions.append(row);
+    }
   }
+  for (const input of dom.statusOptions.querySelectorAll('input')) input.checked = input.value === filters.status;
+  dom.showCompletedToggle.checked = filters.showCompleted;
+  dom.showCompletedToggle.parentElement.hidden = !getHiddenCompletedCount() && !filters.showCompleted;
+  updateFilterCounts();
+}
 
-  // Project chips
-  dom.projectFilterChips.replaceChildren();
-  const projectOptions = [
-    { value: 'all', label: 'Все' },
-    ...state.projects.map((project) => ({ value: project, label: project })),
-  ];
-  for (const opt of projectOptions) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'chip-button';
-    btn.textContent = opt.label;
-    btn.setAttribute('aria-pressed', String(state.filters.project === opt.value));
-    btn.addEventListener('click', () => {
-      state.filters.project = opt.value;
-      renderFilterChips();
-      reconcileFeed({ preservePosition: false });
-    });
-    dom.projectFilterChips.append(btn);
+function updateFilterCounts() {
+  const filters = selectedFilters();
+  for (const input of dom.statusOptions.querySelectorAll('input')) {
+    const count = getVisibleEvents({ ...filters, status: input.value }).length;
+    input.parentElement.querySelector('.row-count').textContent = count;
   }
-
-  dom.showCompletedToggle.checked = state.filters.showCompleted;
-  const hiddenCount = getHiddenCompletedCount();
-  dom.hiddenCompletedHint.textContent =
-    hiddenCount > 0
-      ? `Скрыто: ${hiddenCount}`
-      : 'Нет скрытых завершённых карточек';
-
-  dom.signoutRow.hidden = !getStoredToken();
+  const n = getVisibleEvents(filters).length;
+  dom.filterApply.textContent = n ? `Показать ${n} ${pluralRu(n, 'событие', 'события', 'событий')}` : 'Нет событий';
+  dom.filterApply.disabled = n === 0;
+  dom.filterReset.hidden = filters.status === 'all' && filters.project === 'all' && !filters.showCompleted;
 }
 
 function resetFilters() {
-  state.filters.project = 'all';
-  state.filters.status = 'all';
-  state.filters.showCompleted = false;
-  renderFilterChips();
+  state.filters = defaultFilters();
   reconcileFeed({ preservePosition: false });
 }
 
@@ -1442,7 +1491,8 @@ function updateCommentSubmitState() {
 function openCommentSheet(event, { requireAnswer = false } = {}) {
   state.activeCommentEventId = event.id;
   dom.commentDialogTitle.textContent = requireAnswer ? 'Ответ на вопрос' : 'Комментарий';
-  dom.commentTarget.textContent = requireAnswer ? event.summary : event.title;
+  if (requireAnswer) renderMarkdown(dom.commentTarget, event.summary);
+  else dom.commentTarget.textContent = event.title;
   dom.commentHint.hidden = !requireAnswer;
   dom.quickChips.hidden = requireAnswer;
   dom.commentInputLabel.textContent = requireAnswer ? 'Ваш ответ' : 'Сообщение';
@@ -1522,12 +1572,94 @@ function wireEvents() {
 
   dom.emptySecondary.addEventListener('click', () => {
     state.filters.showCompleted = true;
-    renderFilterChips();
     reconcileFeed({ preservePosition: false });
   });
 
+  dom.readerClose.append(createIcon('close'));
+  dom.readerClose.addEventListener('click', () => dom.reader.close());
+  wireDialogBackdropDismiss(dom.reader);
+  wireSettings();
+  wireFilters();
+  wireReplies();
+}
+
+function wireSettings() {
+  const byId = (id) => document.getElementById(id);
+  const enabled = byId('ai-enabled');
+  const fields = byId('ai-fields');
+  const url = byId('ai-url');
+  const model = byId('ai-model');
+  const limit = byId('ai-limit');
+  const save = byId('settings-save');
+  const error = byId('ai-error');
+  const close = byId('settings-close');
+  close.append(createIcon('close'));
+  close.addEventListener('click', () => dom.settings.close());
+  wireDialogBackdropDismiss(dom.settings);
+  let urls = [];
+  const showError = (text) => {
+    error.textContent = text;
+    error.hidden = !text;
+  };
+  enabled.addEventListener('change', () => {
+    fields.disabled = !enabled.checked;
+    showError('');
+  });
+  byId('settings-toggle').addEventListener('click', async () => {
+    dom.settings.showModal();
+    fields.disabled = enabled.disabled = save.disabled = true;
+    showError('');
+    try {
+      const response = await fetch('/api/settings', {headers: buildAuthHeaders(), cache: 'no-store'});
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      urls = data.urls;
+      byId('approved-urls').replaceChildren(...urls.map(value => new Option(value,value)));
+      enabled.checked = data.enabled;
+      enabled.disabled = urls.length === 0;
+      fields.disabled = !data.enabled;
+      model.value = data.model;
+      url.value = data.url;
+      limit.value = data.limit;
+      byId('ai-note').textContent = urls.length
+        ? 'От 40 до 700 символов. Ключ API хранится на компьютере с T3.'
+        : 'Укажите SUMMARY_API_URLS в конфигурации бриджа и перезапустите его.';
+      save.disabled = !urls.length;
+    } catch {
+      showError('Не удалось загрузить настройки. Обновите страницу и попробуйте снова.');
+    }
+  });
+  byId('settings-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const base = url.value.trim().replace(/\/+$/, '');
+    if (enabled.checked && !urls.includes(base)) {
+      showError('Выберите разрешённый адрес или добавьте его в SUMMARY_API_URLS на компьютере с T3.');
+      return;
+    }
+    showError('');
+    save.disabled = true;
+    try {
+      const body = {enabled:enabled.checked, url:enabled.checked ? base : urls[0], model:model.value.trim(), limit:limit.valueAsNumber};
+      if (!enabled.checked) {
+        if (!limit.validity.valid || !Number.isInteger(body.limit) || body.limit < 40 || body.limit > 700) body.limit = 180;
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9.:_+/@-]{0,149}$/.test(body.model)) body.model = '';
+      }
+      const response = await fetch('/api/settings', {method:'POST', headers:buildAuthHeaders({'Content-Type':'application/json'}), body:JSON.stringify(body), redirect:'error'});
+      if (!response.ok) throw new Error();
+      dom.settings.close();
+      showToast('Настройки сохранены', 'success');
+    } catch {
+      showError('Не удалось сохранить. Проверьте адрес и название модели.');
+    } finally {
+      save.disabled = false;
+    }
+  });
+}
+
+function wireFilters() {
+  dom.filterClose.append(createIcon('close'));
   dom.filterToggle.addEventListener('click', () => {
-    renderFilterChips();
+    populateFilters(state.filters);
     if (typeof dom.filterDialog.showModal === 'function') {
       dom.filterDialog.showModal();
     } else {
@@ -1536,18 +1668,20 @@ function wireEvents() {
   });
 
   dom.filterClose.addEventListener('click', () => closeDialog(dom.filterDialog));
-  dom.filterApply.addEventListener('click', () => closeDialog(dom.filterDialog));
-  dom.filterReset.addEventListener('click', resetFilters);
-  wireDialogBackdropDismiss(dom.filterDialog);
-
-  dom.showCompletedToggle.addEventListener('change', () => {
-    state.filters.showCompleted = dom.showCompletedToggle.checked;
+  dom.filterApply.addEventListener('click', () => {
+    state.filters = selectedFilters();
+    closeDialog(dom.filterDialog);
     reconcileFeed({ preservePosition: false });
   });
+  dom.filterReset.addEventListener('click', () => populateFilters(defaultFilters()));
+  dom.filterDialog.addEventListener('change', updateFilterCounts);
+  wireDialogBackdropDismiss(dom.filterDialog);
+}
 
+function wireReplies() {
   dom.signoutButton.addEventListener('click', () => {
     setStoredToken('');
-    closeDialog(dom.filterDialog);
+    closeDialog(dom.settings);
     state.authRequired = true;
     showScreen('auth');
     dom.authError.hidden = true;
@@ -1620,7 +1754,7 @@ function wireEvents() {
   // Desktop & keyboard triage shortcuts
   document.addEventListener('keydown', (e) => {
     if (state.authRequired) return;
-    if (dom.filterDialog.open || dom.commentDialog.open) return;
+    if (document.querySelector('dialog[open]')) return;
     const tag = e.target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
       return;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { snapshot } from '../bridge/source.js';
+import { cleanSummary, snapshot } from '../bridge/source.js';
 import { deliver, journal } from '../bridge/delivery.js';
 
 const config = { PROJECTS: 'Example', DRY_RUN: 'false', T3_ENVIRONMENT: 'demo' };
@@ -91,4 +91,173 @@ test "$(cat)" = 'Hello $HOME' && test -z "$BRIDGE_TOKEN"
   state.prepare('INSERT INTO sent VALUES(?,?,?)').run(dedupe_key, 'demo', 'card');
   const action = { id: 'test', kind: 'comment', text: 'Hello $HOME', event_id: 'card', dedupe_key };
   assert.equal(await deliver(action, state, db, { ...config, T3_BIN: exe }), 'delivered');
+});
+
+test('cleanSummary preserves markdown structure, indentation, lists, headings, tables, links and inline code', () => {
+  const input = [
+    '',
+    '## Release summary   ',
+    '',
+    '',
+    '',
+    '- [x] Updated `bridge/source.js` and ``a ` b``',
+    '  - Nested item with ~~old~~ text',
+    '    1. Ordered child',
+    '',
+    '| Check | Result | Link |',
+    '| --- | --- | --- |',
+    '| Tests | pass | [PR #12](https://example.com/pull/12) |',
+    '',
+  ].join('\r\n');
+
+  assert.equal(
+    cleanSummary(input),
+    [
+      '## Release summary',
+      '',
+      '- [x] Updated `bridge/source.js` and ``a ` b``',
+      '  - Nested item with ~~old~~ text',
+      '    1. Ordered child',
+      '',
+      '| Check | Result | Link |',
+      '| --- | --- | --- |',
+      '| Tests | pass | [PR #12](https://example.com/pull/12) |',
+    ].join('\n'),
+  );
+  assert.equal(cleanSummary(null), '');
+  assert.equal(cleanSummary('   \n\t\n  '), '');
+});
+
+test('cleanSummary omits fenced code payloads while preserving surrounding markdown', () => {
+  const input = [
+    '# Report',
+    '',
+    '- Step 1',
+    '  ```js api_key=leak-info',
+    '  const sample = "must-not-appear";',
+    '  ```',
+    '- Step 2',
+    '~~~sh',
+    'echo hidden-tilde-payload',
+    '~~~',
+    '````md',
+    '```js',
+    'nested-fence-secret',
+    '```',
+    '````',
+    'Before ```inline-secret``` after',
+    '```unclosed',
+    'unclosed-payload',
+  ].join('\n');
+
+  const out = cleanSummary(input);
+  assert.doesNotMatch(
+    out,
+    /must-not-appear|leak-info|hidden-tilde-payload|nested-fence-secret|inline-secret|unclosed-payload/,
+  );
+  assert.equal(
+    out,
+    [
+      '# Report',
+      '',
+      '- Step 1',
+      '  […]',
+      '- Step 2',
+      '[…]',
+      '[…]',
+      'Before […] after',
+      '[…]',
+    ].join('\n'),
+  );
+});
+
+test('cleanSummary masks credentials, long tokens, and emails without breaking markdown delimiters', () => {
+  const longToken = 'a'.repeat(32);
+  const input = [
+    'TOKEN=hidden-eq',
+    'password: hidden-pass',
+    'api_key=hidden-api',
+    'api-key: hidden-dash',
+    'Bearer',
+    'hidden-multiline-bearer',
+    'refresh_token=',
+    'hidden-multiline-token',
+    'Inline `TOKEN=hidden-inline` ok',
+    'Paren (Bearer hidden-paren) ok',
+    'Unpaired password=hidden-end)',
+    '|User|alice' + '@' + 'example.com|',
+    'Contact [mail](mailto:bob' + '@' + 'sub.example.co.uk) and <carol' + '@' + 'example.com>.',
+    `Link [docs](https://example.com/?token=hidden-url-token) and sha ${longToken}`,
+  ].join('\n');
+
+  const out = cleanSummary(input);
+  assert.doesNotMatch(out, /hidden-|alice@|bob@|carol@/);
+  assert.ok(!out.includes(longToken));
+  assert.ok(out.includes('Inline `[redacted]` ok'));
+  assert.ok(out.includes('Paren ([redacted]) ok'));
+  assert.ok(out.includes('Unpaired [redacted]'));
+  assert.ok(out.includes('|User|[redacted]|'));
+  assert.ok(out.includes('[mail]([redacted]) and <[redacted]>.'));
+  assert.ok(out.includes('[docs](https://example.com/?[redacted])'));
+});
+
+test('cleanSummary caps at 700 UTF-16 units with clean line/word boundaries and no broken link tails', () => {
+  const lines = Array.from({ length: 12 }, (_, i) => `- Line ${i + 1}: ${'word '.repeat(12).trim()}`);
+  const lineOut = cleanSummary(lines.join('\n'));
+  assert.ok(lineOut.length <= 700);
+  assert.ok(lineOut.endsWith('\n…'));
+  assert.match(lineOut, /- Line \d+: word(?: word){11}\n…$/);
+
+  const paragraph = `Intro\n${'alpha beta gamma '.repeat(60)}`;
+  const wordOut = cleanSummary(paragraph);
+  assert.ok(wordOut.length <= 700);
+  assert.ok(wordOut.endsWith('…'));
+  assert.match(wordOut, /\b(?:alpha|beta|gamma)…$/);
+
+  const hugeToken = 'x'.repeat(750);
+  assert.equal(cleanSummary(hugeToken), '[redacted]');
+
+  const hugeWord = 'a.'.repeat(375);
+  assert.equal(cleanSummary(hugeWord).length, 700);
+  assert.ok(cleanSummary(hugeWord).endsWith('…'));
+
+  const emojiEdge = 'a.'.repeat(349) + '🚀' + 'b.'.repeat(20);
+  const emojiOut = cleanSummary(emojiEdge);
+  assert.equal(emojiOut.length, 699);
+  assert.ok(emojiOut.endsWith('…'));
+  assert.ok(!/[\uD800-\uDBFF]$/.test(emojiOut.slice(0, -1)));
+
+  const linkAtCut =
+    'a '.repeat(335) + '[Documentation](https://example.com/very/long/path/that/exceeds/limit)';
+  const linkOut = cleanSummary(linkAtCut);
+  assert.ok(linkOut.length <= 700);
+  assert.ok(!linkOut.includes('[Documentation'));
+  assert.ok(!linkOut.includes(']('));
+  assert.ok(linkOut.endsWith('…'));
+
+  const unclosedLinkAtCut = 'a '.repeat(346) + '[foo bar](https://example.com/unclosed/path';
+  const unclosedOut = cleanSummary(unclosedLinkAtCut);
+  assert.ok(unclosedOut.length <= 700);
+  assert.ok(!unclosedOut.includes('[foo'));
+  assert.ok(unclosedOut.endsWith('…'));
+
+  const giantSingleLink = `[Important guide](https://example.com/${'p/'.repeat(375)})`;
+  const giantOut = cleanSummary(giantSingleLink);
+  assert.equal(giantOut, 'Important guide…');
+});
+
+test('snapshot keeps title/project/branch single-line while preserving multiline summary and dedupe_key', () => {
+  const db = source();
+  const baseEvents = snapshot(db, config, '');
+  db.exec(`
+    UPDATE projection_projects SET title='Example\nProject';
+    UPDATE orchestration_v2_projection_threads SET title='Build\nTitle', payload_json='{"branch":"feature/\\ntopic"}';
+    UPDATE orchestration_v2_projection_messages SET payload_json='{"text":"## Done\\n\\n- First\\n- Second\\n\\n\`\`\`sh\\nsecret=123\\n\`\`\`"}';
+  `);
+  const [e] = snapshot(db, { ...config, PROJECTS: 'Example\nProject' }, '');
+  assert.equal(e.project, 'Example Project');
+  assert.equal(e.title, 'Build Title');
+  assert.equal(e.branch, 'feature/ topic');
+  assert.equal(e.summary, '## Done\n\n- First\n- Second\n\n[…]');
+  assert.equal(e.dedupe_key, baseEvents[0].dedupe_key);
 });
