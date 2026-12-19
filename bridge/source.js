@@ -252,11 +252,21 @@ export function snapshot(db, cfg, since, threadId = null) {
         (status === 'error' ? 'Сбой выполнения. Откройте тред для подробностей.' : 'Ход завершён');
     } else continue;
     if (!stamp || (!threadId && stamp < since && status !== 'pending_question')) continue;
-    const dedupe_key = createHash('sha256')
-      .update(JSON.stringify([cfg.T3_ENVIRONMENT, id, status, revision]))
-      .digest('hex');
+    const keyFor = (kind, version) =>
+      createHash('sha256')
+        .update(JSON.stringify([cfg.T3_ENVIRONMENT, id, kind, version]))
+        .digest('hex');
+    const dedupe_key = keyFor(status, revision);
+    // A merge changes a PR card into a completed turn. Only the same run may be settled.
+    const mergedKeys =
+      threadId && status === 'turn_completed'
+        ? (t.pullRequests || [])
+            .filter((pr) => pr.snapshot?.state === 'merged')
+            .map((pr) => keyFor('pr_ready', run.run_id + ':' + pr.number))
+        : [];
     events.push({
       thread: id,
+      ...(threadId ? { mergedKeys, settled: t.settledOverride === 'settled' } : {}),
       sourceText: cleanSummary(summary, 6000),
       dedupe_key,
       project: clean(row.project, 180),

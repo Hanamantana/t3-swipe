@@ -1,19 +1,19 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover,interactive-widget=resizes-content" />
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; img-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'self'; form-action 'self'"
     />
-    <meta name="theme-color" content="#07090d" />
+    <meta name="theme-color" content="#0a0a0a" />
     <meta name="color-scheme" content="dark" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="T3 Swipe" />
-    <meta name="description" content="Быстрый мобильный обзор и ответы по событиям T3 Code" />
+    <meta name="description" content="Review T3 Code events and reply from your phone" data-i18n-content="description" />
     <title>T3 Swipe</title>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
@@ -23,72 +23,48 @@
   </head>
   <body>
     <div class="desktop-stage">
-      <aside class="desktop-hint" aria-label="Горячие клавиши">
-        <div class="desktop-brand">
-          <svg class="desktop-brand-mark" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
-            <rect width="32" height="32" rx="8" fill="#121a26" />
-            <path d="M8 18 L16 11 L24 18" fill="none" stroke="#f4f6f8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
-            <path d="M10.5 23 L16 18 L21.5 23" fill="none" stroke="#2fbf71" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>T3 Swipe</span>
-        </div>
-        <p class="desktop-caption">Лента событий и ответов</p>
-        <dl class="shortcut-list">
-          <div class="shortcut-row"><dt><kbd>↑</kbd><kbd>↓</kbd></dt><dd>Следующая карточка</dd></div>
-          <div class="shortcut-row"><dt><kbd>→</kbd></dt><dd>Принять или ответить</dd></div>
-          <div class="shortcut-row"><dt><kbd>←</kbd></dt><dd>Пропустить</dd></div>
-          <div class="shortcut-row"><dt><kbd>C</kbd></dt><dd>Комментарий</dd></div>
-          <div class="shortcut-row"><dt><kbd>R</kbd></dt><dd>Обновить</dd></div>
-        </dl>
-      </aside>
-
       <div class="device-frame" id="app-root">
         <header class="topbar" id="topbar">
-          <button type="button" class="filter-button" id="filter-toggle" aria-haspopup="dialog" aria-controls="filter-dialog" aria-label="Фильтры">
+          <h1>T3 Swipe <span class="position-counter" id="position-counter" aria-live="polite" hidden></span></h1>
+          <button type="button" class="filter-button" id="filter-toggle" aria-haspopup="dialog" aria-controls="filter-dialog" aria-label="Filters" data-i18n-aria-label="filters">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
               <path d="M3 7h3m5 0h10M3 17h10m5 0h3"/>
               <circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>
             </svg>
             <span class="filter-count" id="filter-count" hidden></span>
           </button>
-          <div class="topbar-center">
-            <span class="position-counter" id="position-counter" aria-live="polite" hidden>0 / 0</span>
-          </div>
-
-          <div class="toolbar-end">
-          <button type="button" class="refresh-button" id="refresh-button" aria-label="Обновить ленту" title="Обновить ленту">
+          <button type="button" class="refresh-button" id="refresh-button" aria-label="Refresh feed" data-i18n-aria-label="refreshFeed" title="Refresh feed" data-i18n-title="refreshFeed">
             <svg class="refresh-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-2.64-6.36" />
               <polyline points="21 3 21 9 15 9" />
             </svg>
           </button>
-          <button type="button" class="settings-button" id="settings-toggle" aria-label="Настройки" aria-haspopup="dialog" aria-controls="settings-dialog">
+          <button type="button" class="settings-button" id="settings-toggle" aria-label="Settings" data-i18n-aria-label="settings" aria-haspopup="dialog" aria-controls="settings-dialog">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
               <path d="m9.5 4 .7-2h3.6l.7 2 2 .9 2-.9 2.5 2.6-.8 2 .8 2 2 .7v3.5l-2 .7-.8 2 .8 2-2.5 2.5-2-.8-2 .8-.7 2h-3.6l-.7-2-2-.8-2 .8L3 19.5l.8-2-.8-2-2-.7v-3.5l2-.7.8-2-.8-2L5.5 4l2 .9Z" transform="translate(1 .15) scale(.917)"/>
               <circle cx="12" cy="12" r="3.5"/>
             </svg>
           </button>
-          </div>
         </header>
 
-        <main class="feed" id="feed" tabindex="0" aria-label="Лента событий"></main>
+        <main class="feed" id="feed" tabindex="0" aria-label="Event feed" data-i18n-aria-label="feed"></main>
 
-        <section class="state-screen" id="loading-screen" aria-label="Загрузка">
+        <section class="state-screen" id="loading-screen" aria-label="Loading" data-i18n-aria-label="loading">
           <div class="topo-backdrop" aria-hidden="true">
             <svg viewBox="0 0 430 820" preserveAspectRatio="xMidYMid slice">
               <path d="M-20 420 C70 360, 140 310, 230 350 C310 385, 360 280, 450 310 L450 840 L-20 840 Z" fill="#101824" />
               <path d="M-20 510 C80 460, 155 415, 245 450 C330 485, 380 405, 450 430 L450 840 L-20 840 Z" fill="#0b111a" />
-              <path d="M-20 620 C95 585, 195 620, 285 570 C360 530, 415 555, 450 580 L450 840 L-20 840 Z" fill="#07090d" />
+              <path d="M-20 620 C95 585, 195 620, 285 570 C360 530, 415 555, 450 580 L450 840 L-20 840 Z" fill="#0a0a0a" />
             </svg>
           </div>
           <div class="state-card">
             <div class="pulse-ring" aria-hidden="true"></div>
-            <h1 class="state-title">Загрузка ленты</h1>
-            <p class="state-copy">Подтягиваем свежие события и статусы доставки.</p>
+            <h1 class="state-title"><span data-i18n="loadingFeed">Loading feed</span></h1>
+            <p class="state-copy"><span data-i18n="fetching">Checking for new events and delivery updates.</span></p>
           </div>
         </section>
 
-        <section class="state-screen" id="auth-screen" aria-label="Вход по коду доступа" hidden>
+        <section class="state-screen" id="auth-screen" aria-label="Passcode sign-in" data-i18n-aria-label="passcodeLogin" hidden>
           <div class="topo-backdrop" aria-hidden="true">
             <svg viewBox="0 0 430 820" preserveAspectRatio="xMidYMid slice">
               <path d="M-40 180 C90 120, 190 95, 290 140 C365 174, 415 128, 480 152" fill="none" stroke="#8fb3d4" stroke-opacity="0.16" stroke-width="1.5" />
@@ -96,7 +72,7 @@
               <path d="M-40 280 C100 220, 200 195, 300 240 C375 274, 425 228, 480 252" fill="none" stroke="#8fb3d4" stroke-opacity="0.09" stroke-width="1.5" />
               <path d="M-20 430 C60 360, 140 330, 225 375 C305 415, 360 305, 450 340 L450 840 L-20 840 Z" fill="#121c29" />
               <path d="M-20 535 C75 480, 165 445, 250 480 C335 515, 380 435, 450 462 L450 840 L-20 840 Z" fill="#0c131d" />
-              <path d="M-20 650 C105 615, 195 645, 295 600 C370 568, 410 595, 450 618 L450 840 L-20 840 Z" fill="#07090d" />
+              <path d="M-20 650 C105 615, 195 645, 295 600 C370 568, 410 595, 450 618 L450 840 L-20 840 Z" fill="#0a0a0a" />
             </svg>
           </div>
           <div class="auth-panel">
@@ -106,57 +82,57 @@
                 <path d="M8 11V7a4 4 0 0 1 8 0v4" />
               </svg>
             </div>
-            <h1 class="state-title">Код доступа</h1>
-            <p class="state-copy">Сервер запросил авторизацию. Код хранится только в этой вкладке.</p>
+            <h1 class="state-title"><span data-i18n="passcode">Passcode</span></h1>
+            <p class="state-copy"><span data-i18n="passcodeHint">Enter your passcode to open the feed. It stays in this tab.</span></p>
             <form id="auth-form" class="auth-form" novalidate>
-              <label class="field-label" for="passcode-input">Код доступа</label>
+              <label class="field-label" for="passcode-input"><span data-i18n="passcode">Passcode</span></label>
               <input
                 id="passcode-input"
                 name="passcode"
                 type="password"
                 class="text-input"
-                placeholder="Введите код"
+                placeholder="Enter passcode" data-i18n-placeholder="enterCode"
                 autocomplete="current-password"
                 required
               />
               <p class="inline-error" id="auth-error" role="alert" hidden></p>
-              <button type="submit" class="primary-button" id="auth-submit">Войти</button>
+              <button type="submit" class="primary-button" id="auth-submit"><span data-i18n="signIn">Sign in</span></button>
             </form>
           </div>
         </section>
 
-        <section class="state-screen" id="empty-screen" aria-label="Нет событий" hidden>
+        <section class="state-screen" id="empty-screen" aria-label="No events" data-i18n-aria-label="noEvents" hidden>
           <div class="topo-backdrop" aria-hidden="true">
             <svg viewBox="0 0 430 820" preserveAspectRatio="xMidYMid slice">
               <path d="M-40 260 C80 210, 170 250, 260 205 C340 165, 400 185, 470 215" fill="none" stroke="#8fb3d4" stroke-opacity="0.16" stroke-width="1.5" />
               <path d="M-40 315 C85 265, 175 305, 265 260 C345 220, 405 240, 470 270" fill="none" stroke="#8fb3d4" stroke-opacity="0.12" stroke-width="1.5" />
               <path d="M-20 470 C80 410, 165 445, 260 390 C345 340, 400 375, 450 400 L450 840 L-20 840 Z" fill="#121c29" />
               <path d="M-20 570 C80 530, 175 560, 270 510 C350 470, 405 495, 450 515 L450 840 L-20 840 Z" fill="#0c121b" />
-              <path d="M-20 675 C95 645, 195 670, 295 630 C370 600, 415 620, 450 638 L450 840 L-20 840 Z" fill="#07090d" />
+              <path d="M-20 675 C95 645, 195 670, 295 630 C370 600, 415 620, 450 638 L450 840 L-20 840 Z" fill="#0a0a0a" />
             </svg>
           </div>
           <div class="state-card">
-            <h1 class="state-title" id="empty-title">Всё разобрано</h1>
-            <p class="state-copy" id="empty-copy">Новых событий пока нет. Обновите ленту чуть позже.</p>
+            <h1 class="state-title" id="empty-title"><span data-i18n="caughtUp">You're all caught up</span></h1>
+            <p class="state-copy" id="empty-copy"><span data-i18n="noNew">No new events. Refresh the feed later.</span></p>
             <div class="state-actions">
-              <button type="button" class="primary-button" id="empty-primary">Обновить</button>
-              <button type="button" class="secondary-button" id="empty-secondary" hidden>Показать завершённые</button>
+              <button type="button" class="primary-button" id="empty-primary"><span data-i18n="refresh">Refresh</span></button>
+              <button type="button" class="secondary-button" id="empty-secondary" hidden><span data-i18n="showCompleted">Show completed</span></button>
             </div>
           </div>
         </section>
 
-        <section class="state-screen" id="error-screen" aria-label="Ошибка загрузки" hidden>
+        <section class="state-screen" id="error-screen" aria-label="Loading error" data-i18n-aria-label="loadError" hidden>
           <div class="topo-backdrop" aria-hidden="true">
             <svg viewBox="0 0 430 820" preserveAspectRatio="xMidYMid slice">
               <path d="M-20 450 C70 390, 155 430, 240 370 C325 310, 385 350, 450 385 L450 840 L-20 840 Z" fill="#1e1419" />
               <path d="M-20 570 C90 530, 190 560, 290 510 C365 475, 410 505, 450 525 L450 840 L-20 840 Z" fill="#110c10" />
-              <path d="M-20 680 C105 655, 200 675, 300 635 C375 605, 415 625, 450 640 L450 840 L-20 840 Z" fill="#07090d" />
+              <path d="M-20 680 C105 655, 200 675, 300 635 C375 605, 415 625, 450 640 L450 840 L-20 840 Z" fill="#0a0a0a" />
             </svg>
           </div>
           <div class="state-card">
-            <h1 class="state-title">Не удалось загрузить ленту</h1>
-            <p class="state-copy" id="error-copy">Проверьте соединение и попробуйте снова.</p>
-            <button type="button" class="primary-button" id="retry-button">Повторить</button>
+            <h1 class="state-title"><span data-i18n="cannotLoad">Could not load the feed</span></h1>
+            <p class="state-copy" id="error-copy"><span data-i18n="tryAgain">Check your connection and try again.</span></p>
+            <button type="button" class="primary-button" id="retry-button"><span data-i18n="retry">Retry</span></button>
           </div>
         </section>
 
@@ -164,25 +140,25 @@
 
         <dialog class="bottom-sheet" id="filter-dialog" aria-labelledby="filter-dialog-title">
           <div class="sheet-header">
-            <h2 class="sheet-title" id="filter-dialog-title">Фильтры</h2>
-            <button type="button" id="filter-reset">Сбросить</button>
-            <button type="button" class="sheet-close" id="filter-close" aria-label="Закрыть фильтры"></button>
+            <h2 class="sheet-title" id="filter-dialog-title"><span data-i18n="filters">Filters</span></h2>
+            <button type="button" id="filter-reset"><span data-i18n="reset">Reset</span></button>
+            <button type="button" class="sheet-close" id="filter-close" aria-label="Close filters" data-i18n-aria-label="closeFilters"></button>
           </div>
           <label class="project-row">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
               <path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
             </svg>
-            Проект
-            <select id="project-filter" aria-label="Проект"></select>
+            <span data-i18n="project">Project</span>
+            <select id="project-filter" aria-label="Project" data-i18n-aria-label="project"></select>
             <svg width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="m5 6 3-3 3 3m-6 4 3 3 3-3"/>
             </svg>
           </label>
           <fieldset id="status-options">
-            <legend class="visually-hidden">Статус</legend>
+            <legend class="visually-hidden"><span data-i18n="status">Status</span></legend>
           </fieldset>
           <label class="filter-toggle-row" hidden>
-            Показать обработанные
+            <span data-i18n="showReviewed">Show reviewed</span>
             <input type="checkbox" id="show-completed-toggle" class="toggle-input" />
           </label>
           <button type="button" class="primary-button" id="filter-apply"></button>
@@ -190,48 +166,55 @@
 
         <dialog class="bottom-sheet" id="settings-dialog" aria-labelledby="settings-heading">
           <div class="sheet-header">
-            <h2 class="sheet-title" id="settings-heading">Настройки</h2>
-            <button type="button" class="sheet-close" id="settings-close" aria-label="Закрыть настройки"></button>
+            <h2 class="sheet-title" id="settings-heading"><span data-i18n="settings">Settings</span></h2>
+            <button type="button" class="sheet-close" id="settings-close" aria-label="Close settings" data-i18n-aria-label="closeSettings"></button>
           </div>
+          <label class="language-row">
+            <span data-i18n="language">Language</span>
+            <select id="language">
+              <option value="en" lang="en">English</option>
+              <option value="ru" lang="ru">Русский</option>
+            </select>
+          </label>
           <form id="settings-form">
             <label class="summary-switch">
-              Сжимать описания с ИИ
+              <span data-i18n="ai">Summarize with AI</span>
               <input type="checkbox" class="toggle-input" id="ai-enabled" />
             </label>
-            <p class="setting-note">Модель получит текст новых ответов. Вопросы останутся без изменений.</p>
+            <p class="setting-note"><span data-i18n="aiHint">The model receives new replies. Questions stay unchanged.</span></p>
             <fieldset id="ai-fields">
-              <label>Адрес API
+              <label><span data-i18n="apiUrl">API base URL</span>
                 <input class="text-input" type="url" list="approved-urls" autocomplete="off" id="ai-url" placeholder="https://example.org/v1" required />
               </label>
               <datalist id="approved-urls"></datalist>
-              <label>Модель
+              <label><span data-i18n="model">Model</span>
                 <input class="text-input" id="ai-model" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="150" />
               </label>
-              <label class="limit-row">Лимит символов
+              <label class="limit-row"><span data-i18n="limit">Character limit</span>
                 <input class="text-input" id="ai-limit" type="number" inputmode="numeric" required min="40" max="700" />
               </label>
             </fieldset>
-            <p class="setting-note" id="ai-note">Адреса и ключи задаются на компьютере с T3.</p>
+            <p class="setting-note" id="ai-note"><span data-i18n="apiHint">Configure URLs and keys on the computer running T3.</span></p>
             <p class="inline-error" id="ai-error" role="alert" hidden></p>
-            <button type="submit" class="primary-button" id="settings-save">Сохранить</button>
+            <button type="submit" class="primary-button" id="settings-save"><span data-i18n="save">Save</span></button>
           </form>
           <div class="sheet-auth-footer" id="signout-row" hidden>
-            <button type="button" class="text-button" id="signout-button">Сбросить код доступа</button>
+            <button type="button" class="text-button" id="signout-button"><span data-i18n="forgetCode">Forget passcode</span></button>
           </div>
         </dialog>
 
         <dialog class="bottom-sheet" id="reader" aria-labelledby="reader-title">
           <div class="sheet-header">
             <h2 class="sheet-title" id="reader-title"></h2>
-            <button type="button" class="sheet-close" id="reader-close" aria-label="Закрыть текст"></button>
+            <button type="button" class="sheet-close" id="reader-close" aria-label="Close reader" data-i18n-aria-label="closeReader"></button>
           </div>
           <div class="markdown" id="reader-content"></div>
         </dialog>
 
         <dialog class="bottom-sheet" id="comment-dialog" aria-labelledby="comment-dialog-title">
           <div class="sheet-header">
-            <h2 class="sheet-title" id="comment-dialog-title">Комментарий</h2>
-            <button type="button" class="sheet-close" id="comment-close" aria-label="Закрыть окно ответа">
+            <h2 class="sheet-title" id="comment-dialog-title"><span data-i18n="comment">Comment</span></h2>
+            <button type="button" class="sheet-close" id="comment-close" aria-label="Close reply" data-i18n-aria-label="closeReply">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <line x1="18" y1="6" x2="6" y2="18" />
                 <line x1="6" y1="6" x2="18" y2="18" />
@@ -240,20 +223,20 @@
           </div>
           <form id="comment-form" class="sheet-body" novalidate>
             <div class="comment-target markdown" id="comment-target"></div>
-            <p class="comment-hint" id="comment-hint" hidden>Для этого события нужен явный ответ вместо быстрого подтверждения.</p>
-            <div class="chip-grid" id="quick-chips" role="group" aria-label="Быстрые ответы"></div>
-            <label class="field-label" for="comment-input" id="comment-input-label">Сообщение</label>
+            <p class="comment-hint" id="comment-hint" hidden><span data-i18n="questionHint">Write a reply to answer this question.</span></p>
+            <div class="chip-grid" id="quick-chips" role="group" aria-label="Quick replies" data-i18n-aria-label="quickReplies"></div>
+            <label class="field-label" for="comment-input" id="comment-input-label"><span data-i18n="message">Message</span></label>
             <textarea
               id="comment-input"
               class="comment-textarea"
               rows="4"
               maxlength="2000"
-              placeholder="Напишите инструкцию или ответ..."
+              placeholder="Write a message or reply…" data-i18n-placeholder="instruction"
             ></textarea>
             <p class="inline-error" id="comment-error" role="alert" hidden></p>
             <div class="sheet-footer">
-              <button type="button" class="secondary-button" id="comment-cancel">Отмена</button>
-              <button type="submit" class="primary-button" id="comment-submit">Отправить</button>
+              <button type="button" class="secondary-button" id="comment-cancel"><span data-i18n="cancel">Cancel</span></button>
+              <button type="submit" class="primary-button" id="comment-submit"><span data-i18n="send">Send</span></button>
             </div>
           </form>
         </dialog>

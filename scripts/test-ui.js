@@ -6,6 +6,7 @@ const b = await chromium.launch({ executablePath: process.env.CHROMIUM_BIN || '/
 try {
   const page = await b.newPage({
     viewport: { width: 390, height: 844 },
+    locale: 'en-US',
     isMobile: true,
     hasTouch: true,
     serviceWorkers: 'block',
@@ -67,6 +68,27 @@ try {
     return el && getComputedStyle(el).opacity === '1';
   });
   assert.equal(await page.locator('.thread-link').first().getAttribute('href'), card.url);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  assert.equal(await page.locator('[data-control="primary"]').first().textContent(), 'Settle');
+  await page.setViewportSize({ width: 440, height: 956 });
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--safe-top', '59px');
+    document.documentElement.style.setProperty('--safe-bottom', '34px');
+  });
+  const gap = await page
+    .locator('.action-dock')
+    .first()
+    .evaluate((el) => window.innerHeight - el.getBoundingClientRect().bottom);
+  assert.equal(gap, 34);
+  console.log('Simulated 440×956 viewport, bottom gap:', gap);
+  await page.click('#settings-toggle');
+  assert.equal(await page.textContent('#settings-heading'), 'Settings');
+  await Promise.all([page.waitForEvent('load'), page.selectOption('#language', 'ru')]);
+  await page.waitForSelector('.card-summary');
+  assert.equal(await page.locator('html').getAttribute('lang'), 'ru');
+  assert.equal(await page.locator('[data-control="primary"]').first().textContent(), 'Принять');
+  assert.equal(await page.locator('.card-title').first().textContent(), card.title);
+  await page.setViewportSize({ width: 390, height: 844 });
   const summary = page.locator('.card-summary').first();
   assert.equal(await summary.locator('strong').textContent(), 'Done.');
   assert.equal(await summary.locator('a').count(), 1);
@@ -105,6 +127,30 @@ try {
   await page.waitForSelector('#ai-limit:enabled');
   assert.equal(await page.inputValue('#ai-limit'), '90');
   await page.click('#settings-close');
+  // Access sessions do not have the extra passcode sign-out row.
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => sessionStorage.removeItem('t3_swipe_token'));
+  await page.click('#refresh-button');
+  await page.waitForSelector('#refresh-button:not(.is-spinning)');
+  await page.click('#settings-toggle');
+  await page.waitForSelector('#ai-limit:enabled');
+  await page.locator('#settings-dialog').evaluate(async (dialog) => {
+    await Promise.allSettled(dialog.getAnimations().map((animation) => animation.finished));
+  });
+  assert.ok(await page.isHidden('#signout-row'));
+  const bounds = await page.locator('#settings-dialog').evaluate((dialog) => ({
+    overflow: dialog.scrollHeight - dialog.clientHeight,
+    offset: dialog.scrollTop,
+    bottom: dialog.querySelector('#settings-save').getBoundingClientRect().bottom,
+  }));
+  assert.equal(bounds.overflow, 0);
+  assert.equal(bounds.offset, 0);
+  assert.ok(bounds.bottom <= 568);
+  if (process.env.UI_SCREENSHOT) await page.screenshot({ path: process.env.UI_SCREENSHOT });
+  console.log('320×568 settings fit without scrolling', bounds);
+  await page.click('#settings-close');
+  await page.evaluate((token) => sessionStorage.setItem('t3_swipe_token', token), passcode);
+  await page.setViewportSize({ width: 390, height: 844 });
   console.log('Markdown, reader, filters and settings OK');
   assert.equal(await page.locator('#feed').evaluate((el) => el.scrollTop), 0);
   const cdp = await page.context().newCDPSession(page);
@@ -117,7 +163,11 @@ try {
   }
   const at = (i) =>
     page.waitForFunction(
-      (i) => Math.abs(document.querySelector('.event-card').parentNode.scrollTop - i * innerHeight) < 2,
+      (i) =>
+        Math.abs(
+          document.querySelector('.event-card').parentNode.scrollTop -
+            i * document.querySelector('.event-card').clientHeight,
+        ) < 2,
       i,
     );
   await swipe(85, 38);
@@ -132,6 +182,14 @@ try {
   await page.click('#comment-submit');
   await at(3);
   assert.deepEqual(actions, ['approve', 'skip', 'comment']);
+  await page.locator('[data-control="primary"]').last().click();
+  await page.waitForSelector('#comment-dialog[open]');
+  assert.deepEqual(actions, ['approve', 'skip', 'comment']);
+  await page.click('#comment-close');
+  await page.click('#settings-toggle');
+  await Promise.all([page.waitForEvent('load'), page.selectOption('#language', 'en')]);
+  await page.waitForSelector('.card-summary');
+  assert.equal(await page.locator('html').getAttribute('lang'), 'en');
   console.log('Touch gestures and pending input OK', actions);
 } finally {
   await b.close();

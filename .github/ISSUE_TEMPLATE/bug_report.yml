@@ -1,0 +1,43 @@
+name: Bug report
+description: Report reproducible unexpected behavior in T3 Swipe
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Warning:** Do not include credentials, tokens, passcodes, private domains, `.env` or `wrangler.local.toml` contents, or private T3 thread/project data. Redact logs and screenshots before posting.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the unexpected behavior and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Share minimal steps using synthetic or redacted data.
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Node.js version, OS, auth mode (`access` or `passcode`), and browser/device if relevant.
+      placeholder: |
+        - Node.js:
+        - OS:
+        - Auth mode:
+        - Browser / device:
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted output or logs
+      description: Optional. Remove all secrets, URLs, emails, and private thread details.
+      render: text

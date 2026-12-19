@@ -1,11 +1,13 @@
 'use strict';
 
-const CACHE_NAME = 't3-swipe-shell-v4';
+const CACHE_NAME = 't3-swipe-shell-v5';
 
 const SHELL_ASSETS = [
   '/',
   '/feed.css',
   '/feed.js',
+  '/i18n.js',
+  '/manifest.ru.webmanifest',
   '/markdown.js',
   '/marked.js',
   '/manifest.webmanifest',

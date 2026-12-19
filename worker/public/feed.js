@@ -1,28 +1,29 @@
+import { localize, language, t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
 
 const TOKEN_STORAGE_KEY = 't3_swipe_token';
 
 const STATUS_META = {
-  turn_completed: { label: 'Готово', tone: 'done' },
-  pending_question: { label: 'Нужен ответ', tone: 'question' },
-  pr_ready: { label: 'PR готов', tone: 'pr' },
-  error: { label: 'Ошибка', tone: 'error' },
+  turn_completed: { label: t('done'), tone: 'done' },
+  pending_question: { label: t('question'), tone: 'question' },
+  pr_ready: { label: t('pr'), tone: 'pr' },
+  error: { label: t('error'), tone: 'error' },
 };
 
 const STATUS_ORDER = ['pending_question', 'pr_ready', 'error', 'turn_completed'];
 
 const DELIVERY_META = {
-  queued: { label: 'В очереди', detail: 'Ожидает доставки в тред', tone: 'warning' },
-  delivered: { label: 'Доставлено', detail: 'Отправлено в тред', tone: 'success' },
-  dry_run: { label: 'Тестовый прогон', detail: 'Действие записано без отправки', tone: 'info' },
-  skipped: { label: 'Пропущено', detail: 'Скрыто из очереди при обновлении', tone: 'neutral' },
-  failed: { label: 'Ошибка доставки', detail: 'Проверьте связь и статус треда', tone: 'error' },
-  uncertain: { label: 'Статус неясен', detail: 'Не удалось подтвердить доставку', tone: 'warning' },
+  queued: { label: t('queued'), detail: t('waiting'), tone: 'warning' },
+  delivered: { label: t('delivered'), detail: t('sent'), tone: 'success' },
+  dry_run: { label: t('dryRun'), detail: t('dryDetail'), tone: 'info' },
+  skipped: { label: t('skipped'), detail: t('skipDetail'), tone: 'neutral' },
+  failed: { label: t('failed'), detail: t('checkThread'), tone: 'error' },
+  uncertain: { label: t('uncertain'), detail: t('uncertainDetail'), tone: 'warning' },
 };
 
 const COMPLETED_DELIVERIES = new Set(['delivered', 'dry_run', 'skipped']);
 const LOCKED_DELIVERIES = new Set(Object.keys(DELIVERY_META));
-const QUICK_CHIPS = ['Продолжай', 'Покажи diff', 'Сделай тесты', 'Стоп'];
+const QUICK_CHIPS = [t('continue'), t('diff'), t('test'), t('stop')];
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const PALETTES = {
@@ -39,6 +40,7 @@ const state = {
   filters: defaultFilters(),
   initialLoadDone: false,
   hiddenCompletedIds: new Set(),
+  deferred: new Map(),
   sessionDecisions: new Map(), // eventId -> { delivery, kind, text, at }
   inFlightIds: new Set(),
   activeCommentEventId: null,
@@ -189,14 +191,14 @@ function formatRelativeTime(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   const diffSec = Math.round((Date.now() - date.getTime()) / 1000);
-  if (diffSec < 45) return 'только что';
+  if (diffSec < 45) return t('now');
   const diffMin = Math.round(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} мин назад`;
+  if (diffMin < 60) return language === 'en' ? `${diffMin}m ago` : `${diffMin} мин назад`;
   const diffHours = Math.round(diffMin / 60);
-  if (diffHours < 24) return `${diffHours} ч назад`;
-  if (diffHours < 48) return 'вчера';
+  if (diffHours < 24) return language === 'en' ? `${diffHours}h ago` : `${diffHours} ч назад`;
+  if (diffHours < 48) return t('yesterday');
   try {
-    return new Intl.DateTimeFormat('ru-RU', {
+    return new Intl.DateTimeFormat(language, {
       day: 'numeric',
       month: 'short',
       hour: '2-digit',
@@ -243,6 +245,8 @@ function createIcon(name, size = 20) {
     );
   } else if (name === 'check') {
     svg.append(createSvgElement('polyline', { points: '20 6 9 17 4 12' }));
+  } else if (name === 'edit') {
+    svg.append(createSvgElement('path', {d:'M4 20h4L20 8l-4-4L4 16zM13 7l4 4'}));
   } else if (name === 'comment') {
     svg.append(
       createSvgElement('path', {
@@ -464,14 +468,15 @@ function normalizeEvent(raw) {
   const delivery = raw?.delivery && Object.hasOwn(DELIVERY_META, raw.delivery) ? raw.delivery : null;
   return {
     id: String(raw?.id ?? ''),
-    title: typeof raw?.title === 'string' && raw.title.trim() ? raw.title.trim() : 'Событие без заголовка',
-    project: typeof raw?.project === 'string' && raw.project.trim() ? raw.project.trim() : 'Проект',
+    title: typeof raw?.title === 'string' && raw.title.trim() ? raw.title.trim() : t('untitled'),
+    project: typeof raw?.project === 'string' && raw.project.trim() ? raw.project.trim() : t('project'),
     branch: typeof raw?.branch === 'string' ? raw.branch.trim() : '',
     status,
     summary: typeof raw?.summary === 'string' ? raw.summary.trim() : '',
     url: safeExternalUrl(raw?.url),
     created_at: typeof raw?.created_at === 'string' ? raw.created_at : '',
     subtitle: typeof raw?.subtitle === 'string' ? raw.subtitle : '',
+    decisionKind: raw?.decision_kind,
     media_url: safeRelativeMediaUrl(raw?.media_url),
     delivery,
   };
@@ -494,6 +499,7 @@ function getEffectiveDecisionDetail(event) {
     return `«${local.text}»`;
   }
   const delivery = getEffectiveDelivery(event);
+  if (delivery === 'delivered' && (local?.kind || event.decisionKind) === 'approve') return t('settledDetail');
   return delivery ? DELIVERY_META[delivery].detail : '';
 }
 
@@ -508,7 +514,7 @@ function getHiddenCompletedCount() {
 }
 
 function getVisibleEvents(filters = state.filters) {
-  return state.events.filter((event) => {
+  const visible = state.events.filter((event) => {
     if (!filters.showCompleted && state.hiddenCompletedIds.has(event.id)) {
       return false;
     }
@@ -520,6 +526,23 @@ function getVisibleEvents(filters = state.filters) {
     }
     return true;
   });
+  if (state.deferred.size) {
+    visible.sort((a,b) => (state.deferred.get(a.id) || 0) - (state.deferred.get(b.id) || 0));
+  }
+  return visible;
+}
+
+function deferCard(id) {
+  const cards = getVisibleEvents();
+  const index = cards.findIndex(card => card.id === id);
+  const next = cards[index + 1] || cards[0];
+  if (!next || next.id === id) return;
+  state.deferred.delete(id);
+  state.deferred.set(id, Math.max(0, ...state.deferred.values()) + 1);
+  state.activeEventId = next.id;
+  reconcileFeed();
+  dom.feed.focus({preventScroll:true});
+  showToast(t('deferred'), 'neutral');
 }
 
 function activeFilterCount() {
@@ -563,24 +586,26 @@ function updateEmptyState() {
   const hiddenCount = getHiddenCompletedCount();
 
   if (hasFilters) {
-    dom.emptyTitle.textContent = 'Нет событий по фильтру';
-    dom.emptyCopy.textContent = 'Сбросьте фильтр, чтобы увидеть остальные карточки.';
-    dom.emptyPrimary.textContent = 'Сбросить фильтры';
+    dom.emptyTitle.textContent = t('noMatches');
+    dom.emptyCopy.textContent = t('clearToSee');
+    dom.emptyPrimary.textContent = t('resetFilters');
     dom.emptyPrimary.dataset.action = 'reset';
     dom.emptySecondary.hidden = hiddenCount === 0 || state.filters.showCompleted;
-    dom.emptySecondary.textContent = 'Показать завершённые';
+    dom.emptySecondary.textContent = t('showCompleted');
   } else if (hiddenCount > 0) {
     const noun = pluralRu(hiddenCount, 'завершённое событие', 'завершённых события', 'завершённых событий');
-    dom.emptyTitle.textContent = 'Всё разобрано';
-    dom.emptyCopy.textContent = `Скрыто ${hiddenCount} ${noun}. Потяните или обновите, чтобы проверить новые.`;
-    dom.emptyPrimary.textContent = 'Обновить';
+    dom.emptyTitle.textContent = t('caughtUp');
+    dom.emptyCopy.textContent = language === 'en'
+      ? `${hiddenCount} reviewed ${hiddenCount === 1 ? 'event' : 'events'} hidden. Refresh to check for new ones.`
+      : `Скрыто ${hiddenCount} ${noun}. Обновите ленту, чтобы проверить новые.`;
+    dom.emptyPrimary.textContent = t('refresh');
     dom.emptyPrimary.dataset.action = 'refresh';
     dom.emptySecondary.hidden = false;
-    dom.emptySecondary.textContent = 'Показать завершённые';
+    dom.emptySecondary.textContent = t('showCompleted');
   } else {
-    dom.emptyTitle.textContent = 'Лента пуста';
-    dom.emptyCopy.textContent = 'Когда агенты завершат шаг или зададут вопрос, карточки появятся здесь.';
-    dom.emptyPrimary.textContent = 'Обновить';
+    dom.emptyTitle.textContent = t('emptyFeed');
+    dom.emptyCopy.textContent = t('emptyHint');
+    dom.emptyPrimary.textContent = t('refresh');
     dom.emptyPrimary.dataset.action = 'refresh';
     dom.emptySecondary.hidden = true;
   }
@@ -610,7 +635,8 @@ function createDeliveryBanner(event) {
   textWrap.className = 'delivery-banner-text';
 
   const label = document.createElement('span');
-  label.textContent = meta.label;
+  label.textContent = delivery === 'delivered' && (state.sessionDecisions.get(event.id)?.kind || event.decisionKind) === 'approve'
+    ? t('settled') : meta.label;
   textWrap.append(label);
 
   const detail = getEffectiveDecisionDetail(event);
@@ -630,6 +656,7 @@ function updateCardContent(ref, event) {
   const delivery = getEffectiveDelivery(event);
   const isLocked = state.inFlightIds.has(event.id) || (delivery !== null && LOCKED_DELIVERIES.has(delivery));
   const isQuestion = event.status === 'pending_question';
+  const isError = event.status === 'error';
 
   ref.root.dataset.status = event.status;
   ref.statusBadge.dataset.status = event.status;
@@ -667,7 +694,7 @@ function updateCardContent(ref, event) {
   ref.timeEl.dateTime = event.created_at || '';
 
   // Refresh swipe reveal cue text
-  ref.approveCueLabel.textContent = isQuestion ? 'Ответить' : 'Принять';
+  ref.approveCueLabel.textContent = isQuestion ? t('reply') : isError ? t('comment') : t('settle');
 
   // Refresh delivery banner in place
   const nextBanner = createDeliveryBanner(event);
@@ -678,7 +705,7 @@ function updateCardContent(ref, event) {
     ref.deliveryBanner.remove();
     ref.deliveryBanner = null;
   } else if (!ref.deliveryBanner && nextBanner) {
-    ref.contentEl.insertBefore(nextBanner, ref.actionDock);
+    ref.contentEl.append(nextBanner);
     ref.deliveryBanner = nextBanner;
   }
 
@@ -738,12 +765,12 @@ function updateCardContent(ref, event) {
   ref.primaryLabel.textContent = isLocked
     ? delivery
       ? DELIVERY_META[delivery].label
-      : 'Отправляется...'
-    : isQuestion
-      ? 'Ответить'
-      : 'Принять';
+      : t('sending')
+    : ref.approveCueLabel.textContent;
 
-  const nextIcon = isQuestion ? 'reply' : 'check';
+  ref.primaryBtn.title = ref.primaryLabel.textContent;
+  ref.laterBtn.disabled = isLocked;
+  const nextIcon = isQuestion ? 'reply' : isError ? 'comment' : 'check';
   if (ref.primaryIconName !== nextIcon) {
     const newIcon = createIcon(nextIcon, 19);
     ref.primaryIcon.replaceWith(newIcon);
@@ -794,16 +821,15 @@ function buildCardElement(event) {
 
   const approveCue = document.createElement('div');
   approveCue.className = 'swipe-cue swipe-cue--approve';
-  approveCue.append(createIcon(event.status === 'pending_question' ? 'reply' : 'check', 30));
+  approveCue.append(createIcon(event.status === 'pending_question' ? 'reply' : event.status === 'error' ? 'comment' : 'check', 30));
   const approveCueLabel = document.createElement('span');
-  approveCueLabel.textContent = event.status === 'pending_question' ? 'Ответить' : 'Принять';
   approveCue.append(approveCueLabel);
 
   const skipCue = document.createElement('div');
   skipCue.className = 'swipe-cue swipe-cue--skip';
   skipCue.append(createIcon('close', 30));
   const skipCueLabel = document.createElement('span');
-  skipCueLabel.textContent = 'Пропустить';
+  skipCueLabel.textContent = t('skip');
   skipCue.append(skipCueLabel);
 
   reveal.append(approveCue, skipCue);
@@ -818,11 +844,6 @@ function buildCardElement(event) {
   mediaWrap.append(buildTopoFallbackSvg(event));
   gestureLayer.append(mediaWrap);
 
-  const scrim = document.createElement('div');
-  scrim.className = 'card-scrim';
-  scrim.setAttribute('aria-hidden', 'true');
-  gestureLayer.append(scrim);
-
   const contentEl = document.createElement('div');
   contentEl.className = 'card-content';
 
@@ -833,7 +854,7 @@ function buildCardElement(event) {
   statusBadge.className = 'status-badge';
   statusBadge.dataset.status = event.status;
   const statusLabel = document.createElement('span');
-  statusBadge.append(statusIcon(event.status), statusLabel);
+  statusBadge.append(statusLabel);
 
   const projectEl = document.createElement('span');
   projectEl.className = 'meta-project';
@@ -861,7 +882,7 @@ function buildCardElement(event) {
   linkEl.rel = 'noopener noreferrer';
   linkEl.append(createIcon('external', 15));
   const linkText = document.createElement('span');
-  linkText.textContent = 'Открыть тред';
+  linkText.textContent = t('thread');
   linkEl.append(linkText);
 
   const timeEl = document.createElement('time');
@@ -870,7 +891,7 @@ function buildCardElement(event) {
   const readMore = document.createElement('button');
   readMore.type = 'button';
   readMore.className = 'read-more';
-  readMore.textContent = 'Читать дальше';
+  readMore.textContent = t('readMore');
   readMore.hidden = true;
   readMore.addEventListener('click', () => {
     const current = getEventById(event.id);
@@ -891,8 +912,8 @@ function buildCardElement(event) {
   skipBtn.type = 'button';
   skipBtn.className = 'action-icon-btn';
   skipBtn.dataset.control = 'skip';
-  skipBtn.setAttribute('aria-label', 'Пропустить');
-  skipBtn.title = 'Пропустить';
+  skipBtn.setAttribute('aria-label', t('skip'));
+  skipBtn.title = t('skip');
   skipBtn.append(createIcon('close', 22));
 
   const primaryBtn = document.createElement('button');
@@ -901,21 +922,30 @@ function buildCardElement(event) {
   primaryBtn.dataset.control = 'primary';
   const primaryIcon = createIcon('check', 19);
   const primaryLabel = document.createElement('span');
+  primaryLabel.className = 'visually-hidden';
   primaryBtn.append(primaryIcon, primaryLabel);
+  const laterBtn = document.createElement('button');
+  laterBtn.type = 'button';
+  laterBtn.className = 'action-icon-btn';
+  laterBtn.dataset.control = 'later';
+  laterBtn.title = t('later');
+  laterBtn.setAttribute('aria-label', t('later'));
+  laterBtn.append(createIcon('clock', 21));
+  laterBtn.addEventListener('click', () => deferCard(event.id));
 
   const commentBtn = document.createElement('button');
   commentBtn.type = 'button';
   commentBtn.className = 'action-icon-btn';
   commentBtn.dataset.control = 'comment';
-  commentBtn.setAttribute('aria-label', 'Комментарий');
-  commentBtn.title = 'Комментарий';
-  commentBtn.append(createIcon('comment', 21));
+  commentBtn.setAttribute('aria-label', t('comment'));
+  commentBtn.title = t('comment');
+  commentBtn.append(createIcon('edit', 21));
 
-  actionDock.append(skipBtn, primaryBtn, commentBtn);
+  actionDock.append(skipBtn, laterBtn, commentBtn, primaryBtn);
 
-  contentEl.append(metaRow, titleEl, summaryEl, linkRow, actionDock);
+  contentEl.append(titleEl, summaryEl, metaRow, linkRow);
   gestureLayer.append(contentEl);
-  root.append(gestureLayer);
+  root.append(gestureLayer, actionDock);
 
   const ref = {
     root,
@@ -935,7 +965,7 @@ function buildCardElement(event) {
     timeEl,
     approveCueLabel,
     deliveryBanner: null,
-    actionDock,
+    laterBtn,
     skipBtn,
     primaryBtn,
     primaryIcon,
@@ -1111,6 +1141,7 @@ function restoreFocusSnapshot(snapshot) {
   if (!ref || !ref.root.isConnected) return;
   let target = null;
   if (snapshot.control === 'skip') target = ref.skipBtn;
+  else if (snapshot.control === 'later') target = ref.laterBtn;
   else if (snapshot.control === 'primary') target = ref.primaryBtn;
   else if (snapshot.control === 'comment') target = ref.commentBtn;
   else if (snapshot.control === 'link') target = ref.linkEl;
@@ -1196,6 +1227,7 @@ function reconcileFeed({ preservePosition = true } = {}) {
       updateCardContent(ref, event);
     }
 
+    if (visible.length === 1) ref.laterBtn.disabled = true;
     if (ref.root !== cursor) {
       dom.feed.insertBefore(ref.root, cursor);
     } else {
@@ -1244,10 +1276,14 @@ async function handleAction(event, kind, text, { animateDirection = null } = {})
   const existingDelivery = getEffectiveDelivery(event);
   if (state.inFlightIds.has(event.id)) return false;
   if (existingDelivery && LOCKED_DELIVERIES.has(existingDelivery)) {
-    showToast(`Уже обработано: ${DELIVERY_META[existingDelivery].label}`, 'warning');
+    showToast(`${t('alreadyReviewed')}: ${DELIVERY_META[existingDelivery].label}`, 'warning');
     return false;
   }
 
+  if (kind === 'approve' && event.status === 'error') {
+    openCommentSheet(event);
+    return false;
+  }
   if (kind === 'approve' && event.status === 'pending_question') {
     openCommentSheet(event, { requireAnswer: true });
     return false;
@@ -1314,18 +1350,18 @@ async function handleAction(event, kind, text, { animateDirection = null } = {})
       state.authRequired = true;
       showScreen('auth');
       dom.authError.hidden = false;
-      dom.authError.textContent = 'Сессия истекла. Введите код доступа снова.';
+      dom.authError.textContent = t('expired');
       dom.passcodeInput.focus();
       return false;
     }
 
     if (err.status === 409) {
-      showToast('По этому событию решение уже принято', 'warning');
+      showToast(t('conflict'), 'warning');
       loadEvents({ isRefresh: true, quiet: true });
       return false;
     }
 
-    showToast('Не удалось отправить действие. Попробуйте ещё раз.', 'error');
+    showToast(t('sendFailed'), 'error');
     return false;
   }
 }
@@ -1365,7 +1401,7 @@ async function loadEvents({ isRefresh = false, quiet = false } = {}) {
 
     state.events = normalized;
     state.projects = Array.from(new Set(normalized.map((e) => e.project))).sort((a, b) =>
-      a.localeCompare(b, 'ru'),
+      a.localeCompare(b, language),
     );
 
     if (state.filters.project !== 'all' && !state.projects.includes(state.filters.project)) {
@@ -1375,7 +1411,7 @@ async function loadEvents({ isRefresh = false, quiet = false } = {}) {
     state.authRequired = false;
     reconcileFeed({ preservePosition: isRefresh });
     if (isRefresh && !quiet) {
-      showToast('Лента обновлена', 'neutral');
+      showToast(t('refreshed'), 'neutral');
     }
   } catch (err) {
     if (err.status === 401) {
@@ -1384,18 +1420,18 @@ async function loadEvents({ isRefresh = false, quiet = false } = {}) {
       if (getStoredToken()) {
         setStoredToken('');
         dom.authError.hidden = false;
-        dom.authError.textContent = 'Неверный код доступа. Попробуйте ещё раз.';
+        dom.authError.textContent = t('invalidCode');
       } else {
         dom.authError.hidden = true;
       }
       dom.passcodeInput.focus();
     } else if (isRefresh && state.events.length > 0) {
-      showToast('Не удалось обновить. Показываем текущую ленту.', 'error');
+      showToast(t('refreshFailed'), 'error');
     } else {
       dom.errorCopy.textContent =
         err.message === 'INVALID_PAYLOAD'
-          ? 'Сервер вернул неожиданный формат данных.'
-          : 'Проверьте соединение и попробуйте снова.';
+          ? t('invalidResponse')
+          : t('tryAgain');
       showScreen('error');
     }
   } finally {
@@ -1419,7 +1455,7 @@ function selectedFilters() {
 }
 
 function populateFilters(filters) {
-  dom.projectFilter.replaceChildren(new Option('Все проекты', 'all'));
+  dom.projectFilter.replaceChildren(new Option(t('allProjects'), 'all'));
   for (const project of state.projects) dom.projectFilter.add(new Option(project, project));
   dom.projectFilter.value = filters.project;
   if (!dom.statusOptions.querySelector('input')) {
@@ -1431,7 +1467,7 @@ function populateFilters(filters) {
       radio.name = 'status';
       radio.value = status;
       const name = document.createElement('span');
-      name.textContent = status === 'all' ? 'Все события' : STATUS_META[status].label;
+      name.textContent = status === 'all' ? t('allEvents') : STATUS_META[status].label;
       const count = document.createElement('span');
       count.className = 'row-count';
       row.append(radio, statusIcon(status), name, count, createIcon('check', 17));
@@ -1451,7 +1487,7 @@ function updateFilterCounts() {
     input.parentElement.querySelector('.row-count').textContent = count;
   }
   const n = getVisibleEvents(filters).length;
-  dom.filterApply.textContent = n ? `Показать ${n} ${pluralRu(n, 'событие', 'события', 'событий')}` : 'Нет событий';
+  dom.filterApply.textContent = n ? language === 'en' ? `Show ${n} ${n === 1 ? 'event' : 'events'}` : `Показать ${n} ${pluralRu(n, 'событие', 'события', 'событий')}` : t('noEvents');
   dom.filterApply.disabled = n === 0;
   dom.filterReset.hidden = filters.status === 'all' && filters.project === 'all' && !filters.showCompleted;
 }
@@ -1490,16 +1526,16 @@ function updateCommentSubmitState() {
 
 function openCommentSheet(event, { requireAnswer = false } = {}) {
   state.activeCommentEventId = event.id;
-  dom.commentDialogTitle.textContent = requireAnswer ? 'Ответ на вопрос' : 'Комментарий';
+  dom.commentDialogTitle.textContent = requireAnswer ? t('answerQuestion') : t('comment');
   if (requireAnswer) renderMarkdown(dom.commentTarget, event.summary);
   else dom.commentTarget.textContent = event.title;
   dom.commentHint.hidden = !requireAnswer;
   dom.quickChips.hidden = requireAnswer;
-  dom.commentInputLabel.textContent = requireAnswer ? 'Ваш ответ' : 'Сообщение';
+  dom.commentInputLabel.textContent = requireAnswer ? t('yourAnswer') : t('message');
   dom.commentInput.placeholder = requireAnswer
-    ? 'Введите явный ответ для агента...'
-    : 'Напишите инструкцию или выберите быстрый ответ...';
-  dom.commentSubmit.textContent = requireAnswer ? 'Отправить ответ' : 'Отправить';
+    ? t('answerInput')
+    : t('commentInput');
+  dom.commentSubmit.textContent = requireAnswer ? t('sendAnswer') : t('send');
   dom.commentInput.value = '';
   dom.commentError.hidden = true;
   if (!requireAnswer) {
@@ -1622,18 +1658,18 @@ function wireSettings() {
       url.value = data.url;
       limit.value = data.limit;
       byId('ai-note').textContent = urls.length
-        ? 'От 40 до 700 символов. Ключ API хранится на компьютере с T3.'
-        : 'Укажите SUMMARY_API_URLS в конфигурации бриджа и перезапустите его.';
+        ? t('limitNote')
+        : t('configure');
       save.disabled = !urls.length;
     } catch {
-      showError('Не удалось загрузить настройки. Обновите страницу и попробуйте снова.');
+      showError(t('settingsFailed'));
     }
   });
   byId('settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const base = url.value.trim().replace(/\/+$/, '');
     if (enabled.checked && !urls.includes(base)) {
-      showError('Выберите разрешённый адрес или добавьте его в SUMMARY_API_URLS на компьютере с T3.');
+      showError(t('chooseUrl'));
       return;
     }
     showError('');
@@ -1647,9 +1683,9 @@ function wireSettings() {
       const response = await fetch('/api/settings', {method:'POST', headers:buildAuthHeaders({'Content-Type':'application/json'}), body:JSON.stringify(body), redirect:'error'});
       if (!response.ok) throw new Error();
       dom.settings.close();
-      showToast('Настройки сохранены', 'success');
+      showToast(t('saved'), 'success');
     } catch {
-      showError('Не удалось сохранить. Проверьте адрес и название модели.');
+      showError(t('saveFailed'));
     } finally {
       save.disabled = false;
     }
@@ -1695,7 +1731,7 @@ function wireReplies() {
     const token = dom.passcodeInput.value.trim();
     if (!token) {
       dom.authError.hidden = false;
-      dom.authError.textContent = 'Введите код доступа.';
+      dom.authError.textContent = t('enterPasscode');
       dom.passcodeInput.focus();
       return;
     }
@@ -1738,7 +1774,7 @@ function wireReplies() {
     const text = dom.commentInput.value.trim();
     if (!text) {
       dom.commentError.hidden = false;
-      dom.commentError.textContent = 'Введите текст ответа перед отправкой.';
+      dom.commentError.textContent = t('enterReply');
       dom.commentInput.focus();
       return;
     }
@@ -1805,6 +1841,7 @@ function registerServiceWorker() {
   });
 }
 
+localize();
 wireEvents();
 registerServiceWorker();
 loadEvents({ isRefresh: false });

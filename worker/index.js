@@ -78,7 +78,7 @@ async function decision(req, DB) {
   check(kind !== 'comment' || validText(text, 2000));
   const event = await DB.prepare('SELECT status FROM events WHERE id=?').bind(event_id).first();
   check(event, 404);
-  check(event.status !== 'pending_question' || kind !== 'approve');
+  check(kind !== 'approve' || ['turn_completed', 'pr_ready'].includes(event.status));
   const result = await DB.prepare(
     'INSERT INTO actions(id,event_id,kind,text) VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
   )
@@ -129,7 +129,7 @@ async function route(req, env) {
   if (path === '/api/settings' && req.method === 'GET') return json(await preferences(env.DB));
   if (path === '/api/events' && req.method === 'GET') {
     const { results } = await env.DB.prepare(
-      `SELECT e.id,e.title,e.project,e.branch,e.status,e.url,e.summary,e.subtitle,e.created_at,a.delivery,'/api/media/'||e.id AS media_url
+      `SELECT e.id,e.title,e.project,e.branch,e.status,e.url,e.summary,e.subtitle,e.created_at,a.delivery,a.kind AS decision_kind,'/api/media/'||e.id AS media_url
  FROM events e LEFT JOIN actions a ON a.event_id=e.id
  ORDER BY e.created_at DESC LIMIT 150`,
     ).all();

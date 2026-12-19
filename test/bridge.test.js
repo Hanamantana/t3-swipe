@@ -157,17 +157,9 @@ test('cleanSummary omits fenced code payloads while preserving surrounding markd
   );
   assert.equal(
     out,
-    [
-      '# Report',
-      '',
-      '- Step 1',
-      '  […]',
-      '- Step 2',
-      '[…]',
-      '[…]',
-      'Before […] after',
-      '[…]',
-    ].join('\n'),
+    ['# Report', '', '- Step 1', '  […]', '- Step 2', '[…]', '[…]', 'Before […] after', '[…]'].join(
+      '\n',
+    ),
   );
 });
 
@@ -260,4 +252,52 @@ test('snapshot keeps title/project/branch single-line while preserving multiline
   assert.equal(e.branch, 'feature/ topic');
   assert.equal(e.summary, '## Done\n\n- First\n- Second\n\n[…]');
   assert.equal(e.dedupe_key, baseEvents[0].dedupe_key);
+});
+
+test('right swipe settles the same completed run without sending a message, even after a PR merge', async () => {
+  const db = source();
+  const state = journal(':memory:');
+  const { dedupe_key } = snapshot(db, config, '')[0];
+  const setPR = (state) =>
+    db
+      .prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?')
+      .run(
+        JSON.stringify({
+          pullRequests: [{ number: 12, snapshot: { state, isDraft: false, checksState: 'passing' } }],
+        }),
+      );
+  const actions = [];
+  const calls = [];
+  const run = (id, key, cfg = config) =>
+    deliver(
+      { id, kind: 'approve', event_id: id, dedupe_key: key },
+      state,
+      db,
+      cfg,
+      (...args) => actions.push(args),
+      (thread, cfg, command, current) => {
+        assert.equal(current(), true);
+        calls.push([thread, command]);
+        return 'delivered';
+      },
+    );
+  state.prepare('INSERT INTO sent VALUES(?,?,?)').run(dedupe_key, 'demo', 'completed');
+  assert.equal(await run('completed', dedupe_key), 'delivered');
+  assert.equal(await run('completed', dedupe_key), 'delivered');
+  setPR('open');
+  const pr = snapshot(db, config, '')[0].dedupe_key;
+  state.prepare('INSERT INTO sent VALUES(?,?,?)').run(pr, 'demo', 'merged');
+  setPR('merged');
+  assert.equal(await run('merged', pr), 'delivered');
+  assert.deepEqual(calls, [
+    ['demo', 'completed'],
+    ['demo', 'merged'],
+  ]);
+  state.exec('DELETE FROM receipts');
+  db.exec("UPDATE orchestration_v2_projection_runs SET run_id='another'");
+  assert.equal(await run('merged', pr), 'failed');
+  db.exec("UPDATE orchestration_v2_projection_runs SET run_id='run',status='failed'");
+  assert.equal(await run('completed', dedupe_key), 'failed');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(actions, []);
 });

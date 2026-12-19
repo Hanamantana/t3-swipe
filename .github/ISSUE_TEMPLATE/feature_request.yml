@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest an improvement or new capability for T3 Swipe
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Warning:** Do not include credentials, tokens, passcodes, private domains, `.env` or `wrangler.local.toml` contents, or private T3 thread/project data.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: Describe the use case or friction you are trying to solve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the minimal change or workflow you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional. Note any workarounds or other approaches you considered.
