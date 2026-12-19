@@ -31,7 +31,7 @@ function form(event = data) {
   return body;
 }
 
-test('Private D1/R2 roundtrip and principal isolation', async (t) => {
+async function fixtureWorker(t) {
   const mf = new Miniflare(
     convertV4MiniflareOptions({
       modules: true,
@@ -66,6 +66,49 @@ test('Private D1/R2 roundtrip and principal isolation', async (t) => {
       }),
       env,
     );
+  return { env, call };
+}
+
+test('Feed prioritizes open questions, then errors, before applying the 150-card limit', async (t) => {
+  const { env, call } = await fixtureWorker(t);
+  const insert = env.DB.prepare(
+    `INSERT INTO events (id,dedupe_key,project,title,branch,status,url,summary,created_at,media_key)
+     VALUES (?1,?1,'Example',?1,'main',?2,'','Summary',?3,?1)`,
+  );
+  const card = (id, status, day) => insert.bind(id, status, new Date(day * 86400000).toISOString());
+  await env.DB.batch([
+    card('done', 'turn_completed', 8),
+    card('pr', 'pr_ready', 9),
+    card('error-old', 'error', 3),
+    card('error-new', 'error', 5),
+    card('question-old', 'pending_question', 1),
+    card('question-new', 'pending_question', 2),
+    card('answered', 'pending_question', 10),
+    card('skipped', 'error', 11),
+    card('delivery-failed', 'turn_completed', 4),
+    env.DB.prepare(`INSERT INTO actions (id,event_id,kind,text,delivery) VALUES
+      ('a','answered','comment','ok','delivered'),
+      ('s','skipped','skip','','skipped'),
+      ('f','delivery-failed','comment','ok','failed')`),
+  ]);
+  const order = async () => (await (await call('/api/events', owner)).json()).events.map((e) => e.id);
+  const urgent = ['question-new', 'question-old', 'error-new', 'delivery-failed', 'error-old'];
+  assert.deepEqual(await order(), [...urgent, 'pr', 'done', 'skipped', 'answered']);
+
+  await env.DB.prepare(
+    `WITH RECURSIVE seq(i) AS (
+    VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<155
+  ) INSERT INTO events (id,dedupe_key,project,title,branch,status,url,summary,created_at,media_key)
+    SELECT i,i,'Example','Finished','main','turn_completed','','Summary','2026-01-01',i FROM seq`,
+  ).run();
+  const page = await order();
+  assert.equal(page.length, 150);
+  assert.deepEqual(page.slice(0, urgent.length), urgent);
+  assert.deepEqual(await order(), page);
+});
+
+test('Private D1/R2 roundtrip and principal isolation', async (t) => {
+  const { env, call } = await fixtureWorker(t);
   assert.equal((await call('/health')).status, 200);
   assert.equal((await call('/api/events', bridge)).status, 401);
   assert.equal((await call('/api/bridge/actions', owner)).status, 401);

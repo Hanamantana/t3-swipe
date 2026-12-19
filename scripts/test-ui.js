@@ -292,6 +292,25 @@ try {
   }
   console.log('42 cards, focus, status overlays and stable card geometry OK');
 
+  // The server ranks before pagination. A refresh should reveal the new head
+  // when at the top and keep the reader on the same card further down.
+  events.unshift({ ...card, id: 'urgent-error', status: 'error' });
+  await refresh();
+  await at(0);
+  assert.equal(await page.locator('.event-card').first().getAttribute('data-event-id'), 'urgent-error');
+  await page.keyboard.press('ArrowDown');
+  await at(1);
+  events.unshift({ ...card, id: 'urgent-question', status: 'pending_question' });
+  await refresh();
+  await at(2);
+  assert.deepEqual(
+    await page
+      .locator('.event-card')
+      .evaluateAll((cards) => cards.slice(0, 3).map((c) => c.dataset.eventId)),
+    ['urgent-question', 'urgent-error', '0'],
+  );
+  console.log('Priority refresh and reading position OK');
+
   // Switch to a decision-only feed. Never issue an ordinary comment or settle
   // when the user picks a structured answer.
   const question = {

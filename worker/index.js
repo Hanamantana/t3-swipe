@@ -205,7 +205,14 @@ async function route(req, env) {
        e.interaction,e.review,e.media_count,a.delivery,
        CASE WHEN a.answer IS NULL THEN a.kind ELSE 'answer' END AS decision_kind
        FROM events e LEFT JOIN actions a ON a.event_id=e.id WHERE e.retired=0
-       ORDER BY (e.status='pending_question' AND a.id IS NULL) DESC, e.created_at DESC LIMIT 150`,
+       ORDER BY CASE
+         WHEN a.delivery IN ('failed','uncertain') THEN 1
+         WHEN a.id IS NOT NULL THEN 3
+         WHEN e.status='pending_question' THEN 0
+         WHEN e.status='error' THEN 1
+         ELSE 2
+       END, e.created_at DESC, e.id ASC
+       LIMIT 150`,
     ).all();
     return json({ events: results.map(cardFromRow) });
   }

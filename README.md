@@ -21,7 +21,7 @@ Use `↑` and `↓` to browse, `→` to settle or reply, `←` to skip, `C` to c
 
 ## Decisions and Swipe MCP
 
-**Needs a decision** appears when there are open questions. They also come first under **All events**. The clock postpones a card without answering it.
+**Needs a decision** appears when there are open questions. **All events** shows unanswered questions first, followed by errors (including failed or unconfirmed deliveries), then completed turns, ready PRs and updates. Queued and reviewed cards come last. Each group is newest first. The clock moves a card to the end for this session without answering it.
 
 - For binary questions, swipe toward the labeled option or tap it to submit immediately. Use the pencil to see the full question and write a custom answer when supported.
 - Lists, multi-select and grouped questions use a form. Swipe left to defer these cards. Plain text in an assistant message is never interpreted as a structured request.
@@ -45,7 +45,7 @@ T3 Code ← thread.settle / t3 thread send ← bridge ← D1 ← Worker ← PWA
 ```
 
 - One deployment serves one owner and one bridge. All traffic from the machine running T3 is outbound; no inbound port is required.
-- The Cloudflare Worker stores cards, decisions, and comments in D1 and covers in a private R2 bucket. The feed shows the latest 150 events. Old records are not pruned automatically.
+- The Cloudflare Worker stores cards, decisions, and comments in D1 and covers in a private R2 bucket. The feed shows up to 150 events in priority order. Old records are not pruned automatically.
 - The bridge polls local T3 projections every 15 seconds. Ordinary cards reflect the latest turn of each changed thread. Intermediate changes between polls can be missed. The first run imports the last 30 minutes and open questions. Archived or deleted projects, threads and subagents are excluded.
 - Card statuses are `turn_completed`, `pending_question`, `error`, and `pr_ready` (an open, non-draft PR with passing checks from the T3 snapshot).
 - Each card carries title, project, branch, timestamp, link, and up to 700 characters of the last reply or question. Fenced code blocks are stripped and common secret patterns are redacted, though redaction cannot guarantee removal of all sensitive data. Choose `PROJECTS` knowing their text is sent to Cloudflare.
@@ -193,7 +193,7 @@ The built-in SVG generator picks deterministic palettes and terrain contours fro
 | `POST /api/bridge/providers` | Publishes allowed summary base URLs (up to 16) and suggested model |
 | `GET /api/bridge/actions` | Returns up to 30 queued decisions and current summary settings |
 | `POST /api/bridge/actions/:id/ack` | JSON `{ "delivery": ... }`. Repeating the same result is idempotent |
-| `GET /api/events`, `GET /api/media/:id` | Owner feed (up to 150 cards, open questions first) and protected cover images |
+| `GET /api/events`, `GET /api/media/:id` | Owner feed (up to 150 cards in priority order) and protected cover images |
 | `GET /api/settings`, `POST /api/settings` | Read or update summary preferences (same-origin check and `application/json` required on `POST`) |
 | `POST /api/actions` | JSON with UUID `id`, `event_id`, `kind` (`approve`, `skip`, `comment`, `answer`), `text` for comments or `answer` for structured replies in question order. One decision per card |
 

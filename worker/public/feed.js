@@ -1488,7 +1488,8 @@ async function loadEvents({ isRefresh = false, quiet = false } = {}) {
     }
 
     state.authRequired = false;
-    reconcileFeed({ preservePosition: isRefresh });
+    // Follow incoming priority cards at the top without interrupting a reader further down.
+    reconcileFeed({ preservePosition: isRefresh && dom.feed.scrollTop > 1 });
     if (isRefresh && !quiet) {
       showToast(t('refreshed'), 'neutral');
     }
