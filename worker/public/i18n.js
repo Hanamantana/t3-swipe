@@ -1,4 +1,10 @@
 const copy = {
+  decisions: { en: 'Needs a decision', ru: 'Требуют решения' },
+  noPending: { en: 'No pending decisions.', ru: 'Открытых вопросов нет.' },
+  notification: { en: 'Update', ru: 'Уведомление' },
+  review: { en: 'Review', ru: 'На проверку' },
+  dismiss: { en: 'Mark as read', ru: 'Прочитано' },
+  unresolved: { en: 'Unresolved', ru: 'Не решено' },
   later: { en: 'Move to end', ru: 'Отложить в конец' },
   deferred: { en: 'Moved to the end of the feed', ru: 'Карточка отложена в конец ленты' },
   done: { en: 'Completed', ru: 'Готово' },

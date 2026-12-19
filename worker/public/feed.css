@@ -1178,3 +1178,29 @@ button:disabled {
   #ai-fields label { gap: 4px; }
   #settings-save { margin-top: 2px; }
 }
+
+#feed-modes {
+  display: flex;
+  gap: 22px;
+  padding: 0 16px;
+  z-index: 20;
+  margin-bottom: 6px;
+}
+#feed-modes button {
+  min-height: 40px;
+  padding: 0;
+  border-bottom: 2px solid transparent;
+  font-size: .91rem;
+  color: #aaa;
+}
+#feed-modes [aria-pressed="true"] { color: white; border-color: currentColor; }
+#mode-count { color: #ffca73; font-variant-numeric: tabular-nums; }
+.review-line {
+  color: #b7bdc5;
+  font-size: .83rem;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.event-card[data-decision-mode] .swipe-cue { max-width: 44%; overflow-wrap: anywhere; }
+.event-card[data-decision-mode] .card-content { min-height: 0; }

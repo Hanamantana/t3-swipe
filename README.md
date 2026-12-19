@@ -13,11 +13,25 @@ A mobile feed for [T3 Code](https://t3.codes). Review results, answer questions 
 | Pencil | Write a comment or pick a preset such as “Continue” |
 | Check | Settle a completed thread in T3, also available by swiping right |
 
-Settling a thread sends no message, starts no turn and leaves PRs untouched. On questions and errors the right action opens a reply form instead. “Stop” sends a text message.
+Settling sends no message, starts no turn and leaves PRs untouched. Swiping right on errors opens a comment form. “Stop” sends a text message.
 
 Use `↑` and `↓` to browse, `→` to settle or reply, `←` to skip, `C` to comment and `R` to refresh.
 
 <a href="docs/feed.png"><img src="docs/feed.png" width="320" alt="T3 Swipe mobile feed"></a>
+
+## Decisions and Swipe MCP
+
+**Needs a decision** appears when there are open questions. They also come first under **All events**. The clock postpones a card without answering it.
+
+- For binary questions, swipe toward the labeled option or tap it to submit immediately. Use the pencil to see the full question and write a custom answer when supported.
+- Lists, multi-select and grouped questions use a form. Swipe left to defer these cards. Plain text in an assistant message is never interpreted as a structured request.
+- Native T3 answers use `runtime-request.respond`. The bridge checks that the same request, questions and option values are still pending. It cannot grant command permissions. Questions answered elsewhere disappear after synchronization.
+- New PR cards include available check status, file and line counts, review decisions and unresolved comment counts when T3 supplies them.
+- The [Swipe MCP server](docs/MCP.md) provides `swipe_ask`, `swipe_compare`, `swipe_review`, `swipe_notify` and `swipe_status`. Agents can attach screenshots for side-by-side comparison, zoom and review. The calling agent retrieves results via `swipe_status`. This does not start a new T3 turn.
+
+Use the same dedicated `STATE_DIR` for the MCP process and bridge. Set a separate `MCP_MEDIA_ROOT` for screenshots. Configure your stdio client to run `node mcp/server.js` without Worker credentials. `DRY_RUN` blocks native T3 operations. It still uploads cards and allows local MCP answers. Only supply content suitable for storage in your Cloudflare account.
+
+For upgrades, run `npm ci`, `npm run migrate`, `npm run deploy` and restart the bridge.
 
 ## Language
 
@@ -32,7 +46,7 @@ T3 Code ← thread.settle / t3 thread send ← bridge ← D1 ← Worker ← PWA
 
 - One deployment serves one owner and one bridge. All traffic from the machine running T3 is outbound; no inbound port is required.
 - The Cloudflare Worker stores cards, decisions, and comments in D1 and covers in a private R2 bucket. The feed shows the latest 150 events. Old records are not pruned automatically.
-- The bridge polls T3's projection database every 15 seconds by default and takes the latest turn per changed thread. Intermediate states between polls may be skipped. The first run backfills the last 30 minutes plus open single pending questions. Archived or deleted threads and projects, subagents, command-approval requests, and ambiguous or multi-question prompt groups are excluded.
+- The bridge polls local T3 projections every 15 seconds. Ordinary cards reflect the latest turn of each changed thread. Intermediate changes between polls can be missed. The first run imports the last 30 minutes and open questions. Archived or deleted projects, threads and subagents are excluded.
 - Card statuses are `turn_completed`, `pending_question`, `error`, and `pr_ready` (an open, non-draft PR with passing checks from the T3 snapshot).
 - Each card carries title, project, branch, timestamp, link, and up to 700 characters of the last reply or question. Fenced code blocks are stripped and common secret patterns are redacted, though redaction cannot guarantee removal of all sensitive data. Choose `PROJECTS` knowing their text is sent to Cloudflare.
 
@@ -103,7 +117,7 @@ Fill in `.env`. For background services, set `T3_BIN` to the absolute path retur
 | `T3_HOME` | Directory containing `userdata/statev2.sqlite` and `userdata/environment-id` (default `~/.t3`). Passed via `--base-dir` when set |
 | `T3_LINK_PREFIX` | Optional HTTPS prefix before the thread ID, including trailing slash. Defaults to `t3-thread://v2/<environment>/` deep links |
 | `T3_BIN` | T3 CLI binary name or absolute path (default `t3`) |
-| `SKIP_TEXT` | Message sent on left swipe. Empty (default) skips locally without sending |
+| `SKIP_TEXT` | Message sent on left swipe for ordinary cards. Empty (default) skips locally without sending |
 | `POLL_SECONDS` | Poll interval in seconds (default `15`, minimum `5`) |
 | `BACKFILL_MINUTES` | First-run backfill window in minutes (default `30`, must be `>= 0`) |
 | `STATE_DIR` | Local journal and cursor directory (default `~/.config/t3-swipe`) |
@@ -174,15 +188,16 @@ The built-in SVG generator picks deterministic palettes and terrain contours fro
 | Endpoint | Description |
 | --- | --- |
 | `GET /health` | Public Worker health check (`{"ok": true}`) |
-| `POST /api/bridge/events` | Multipart form with JSON `event` and `media` file up to 8 MiB (`image/svg+xml`, `image/png`, `image/jpeg`, `image/webp`; 9 MiB total body limit). Duplicate `dedupe_key` returns the existing ID |
+| `POST /api/bridge/events` | Multipart form with JSON `event` and 1–6 `media` files up to 8 MiB each (`image/svg+xml`, `image/png`, `image/jpeg`, `image/webp`; 9 MiB total body limit). Duplicate `dedupe_key` returns the existing ID |
+| `POST /api/bridge/questions/sync` | Reconcile currently pending native question keys |
 | `POST /api/bridge/providers` | Publishes allowed summary base URLs (up to 16) and suggested model |
 | `GET /api/bridge/actions` | Returns up to 30 queued decisions and current summary settings |
 | `POST /api/bridge/actions/:id/ack` | JSON `{ "delivery": ... }`. Repeating the same result is idempotent |
-| `GET /api/events`, `GET /api/media/:id` | Owner feed (latest 150 cards) and protected cover images |
+| `GET /api/events`, `GET /api/media/:id` | Owner feed (up to 150 cards, open questions first) and protected cover images |
 | `GET /api/settings`, `POST /api/settings` | Read or update summary preferences (same-origin check and `application/json` required on `POST`) |
-| `POST /api/actions` | JSON with UUID `id`, `event_id`, `kind` (`approve`, `skip`, `comment`), and `text` for comments. One decision per card |
+| `POST /api/actions` | JSON with UUID `id`, `event_id`, `kind` (`approve`, `skip`, `comment`, `answer`), `text` for comments or `answer` for structured replies in question order. One decision per card |
 
-Bridge endpoints require `Authorization: Bearer <BRIDGE_TOKEN>` (minimum 16 characters). All `POST` routes require a non-zero `Content-Length` (16 KiB limit except `/api/bridge/events`).
+Bridge endpoints require `Authorization: Bearer <BRIDGE_TOKEN>` (minimum 16 characters). All `POST` routes require a non-zero `Content-Length` (128 KiB limit except `/api/bridge/events`).
 
 The bridge checks the local `bridge.sqlite` journal, project allowlist and current turn. Stale cards return `failed`. A PR that has since merged can still be settled for the same turn and PR. Comments use `t3 thread send`. The bridge calls `thread.settle` over T3’s loopback WebSocket protocol v2. It requires `userdata/server-runtime.json` and `t3 auth session issue`. A session with orchestration read and operate scopes expires after 60 seconds and is revoked after use. There is no fallback to sending a message if Settle fails.
 

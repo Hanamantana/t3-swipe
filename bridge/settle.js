@@ -14,7 +14,7 @@ function sessionCommand(cfg, args) {
 }
 
 // A fresh, scoped session is used only on loopback. No tokens in URLs or logs.
-export async function settleThread(threadId, cfg, commandId, stillCurrent) {
+async function dispatchCommand(cfg, payload, label, stillCurrent) {
   const base = cfg.T3_HOME || join(homedir(), '.t3');
   const runtime = JSON.parse(readFileSync(join(base, 'userdata', 'server-runtime.json'), 'utf8'));
   const endpoint = new URL('/ws?orchestrationProtocol=2', runtime.origin);
@@ -35,7 +35,7 @@ export async function settleThread(threadId, cfg, commandId, stillCurrent) {
       '--scope',
       'orchestration:operate',
       '--label',
-      'T3 Swipe settle',
+      label,
       '--ttl',
       '60s',
       '--json',
@@ -66,7 +66,7 @@ export async function settleThread(threadId, cfg, commandId, stillCurrent) {
               id: '1',
               headers: [],
               tag: 'orchestration.dispatchCommand',
-              payload: { type: 'thread.settle', commandId, threadId },
+              payload,
             }),
           );
         } catch (error) {
@@ -97,4 +97,24 @@ export async function settleThread(threadId, cfg, commandId, stillCurrent) {
       console.warn('Temporary T3 session will expire automatically');
     }
   }
+}
+
+export async function settleThread(threadId, cfg, commandId, stillCurrent) {
+  return dispatchCommand(
+    cfg,
+    { type: 'thread.settle', commandId, threadId },
+    'T3 Swipe settle',
+    stillCurrent,
+  );
+}
+
+export async function respondUserInput(threadId, cfg, commandId, requestId, answers, stillCurrent) {
+  if (typeof requestId !== 'string' || !requestId.trim()) return 'failed';
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) return 'failed';
+  return dispatchCommand(
+    cfg,
+    { type: 'runtime-request.respond', commandId, threadId, requestId, answers },
+    'T3 Swipe answer',
+    stillCurrent,
+  );
 }

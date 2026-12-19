@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createSwipeMcpServer } from '../mcp/server.js';
+import { openOutbox } from '../mcp/outbox.js';
+import { publishOutbox, receive } from '../bridge/main.js';
+import { resolve } from 'node:path';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import worker from '../worker/index.js';
 
@@ -42,7 +48,7 @@ test('Private D1/R2 roundtrip and principal isolation', async (t) => {
     BRIDGE_TOKEN: bridge,
     PASSCODE: owner,
   };
-  for (const file of ['0001', '0002'])
+  for (const file of ['0001', '0002', '0003'])
     for (const sql of readFileSync('worker/migrations/' + file + '.sql', 'utf8')
       .split(';')
       .filter((s) => s.trim()))
@@ -106,6 +112,123 @@ test('Private D1/R2 roundtrip and principal isolation', async (t) => {
   assert.equal((await ack('dry_run')).status, 200);
   assert.equal((await ack('delivered')).status, 409);
   assert.deepEqual(await queue(), []);
+  const q = {
+    id: '0',
+    header: 'Question',
+    question: 'Which?',
+    options: [{ label: 'A' }, { label: 'B' }],
+    required: true,
+    allowCustomAnswer: false,
+    multiSelect: false,
+  };
+  const native = {
+    ...data,
+    status: 'pending_question',
+    dedupe_key: 'b'.repeat(64),
+    interaction: { source: 'native', type: 'decision', questions: [q] },
+  };
+  const reply = { answers: [{ indices: [1], custom: '' }], comment: '' };
+  const posted = await call(ingest, bridge, form(native));
+  assert.equal(posted.status, 201);
+  const { id: qid } = await posted.json();
+  const choose = (kind, answer = reply) =>
+    submit({ id: crypto.randomUUID(), event_id: qid, kind, answer, text: 'unsafe' });
+  for (const kind of ['skip', 'approve', 'comment']) assert.equal((await choose(kind)).status, 400);
+  for (const indices of [[], [2], [0, 1], [1, 1]]) {
+    assert.equal((await choose('answer', { answers: [{ indices }] })).status, 400);
+  }
+  assert.equal((await choose('answer', { answers: [{ indices: [], custom: 'override' }] })).status, 400);
+  assert.equal((await choose('answer')).status, 201);
+  const [nativeAction] = await queue();
+  assert.equal(nativeAction.kind, 'answer');
+  assert.deepEqual(nativeAction.answer, reply);
+  assert.equal(nativeAction.source, 'native');
+  assert.equal(
+    (await call('/api/bridge/actions/' + nativeAction.id + '/ack', bridge, { delivery: 'dry_run' }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await call(ingest, bridge, form({ ...native, dedupe_key: 'c'.repeat(64) }))).status,
+    201,
+  );
+
+  const dir = mkdtempSync('./.mcp-test-e2e-');
+  const outbox = openOutbox(dir);
+  const server = createSwipeMcpServer({
+    outbox,
+    clientId: 'fixture',
+    mediaRoot: resolve('worker/public/icons'),
+  });
+  const client = new Client({ name: 'test', version: '1' });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(a), client.connect(b)]);
+  t.after(async () => {
+    await client.close();
+    await server.close();
+    outbox.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const tool = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  const fixture = await tool('swipe_compare', {
+    project: 'Test',
+    title: 'Icons',
+    summary: 'Compare',
+    left: { label: 'First', path: 'icon-192.png' },
+    right: { label: 'Second', path: 'icon-512.png' },
+  });
+  const agent = async (path, body) => {
+    const r = await call(
+      '/api/bridge/' + path,
+      bridge,
+      typeof body === 'string' ? JSON.parse(body) : body,
+    );
+    assert.ok(r.ok, 'HTTP ' + r.status + ' on ' + path);
+    return r.json();
+  };
+  assert.equal(await publishOutbox(outbox, { PROJECTS: 'Other' }, agent), 0);
+  assert.equal(await publishOutbox(outbox, { PROJECTS: 'Test' }, agent), 1);
+  assert.equal(await publishOutbox(outbox, { PROJECTS: 'Test' }, agent), 0);
+  assert.deepEqual(await agent('questions/sync', JSON.stringify({ keys: [] })), { retired: 1 });
+  const feed = async () => (await (await call('/api/events', owner)).json()).events;
+  const beforeRestore = (await feed()).length;
+  await agent('questions/sync', JSON.stringify({ keys: ['c'.repeat(64)] }));
+  assert.equal((await feed()).length, beforeRestore + 1);
+  assert.deepEqual(await agent('questions/sync', JSON.stringify({ keys: [] })), { retired: 1 });
+  const [comparison] = await feed();
+  assert.equal(comparison.interaction.type, 'compare');
+  assert.equal(comparison.media_urls.length, 2);
+  assert.equal((await call(comparison.media_urls[1])).status, 401);
+  assert.equal((await call(comparison.media_url + '/2', owner)).status, 404);
+  assert.deepEqual(
+    Buffer.from(await (await call(comparison.media_urls[1], owner)).arrayBuffer()),
+    readFileSync('worker/public/icons/icon-512.png'),
+  );
+  const answer = { ...reply, comment: 'Use the larger icon' };
+  assert.equal(
+    (await submit({ event_id: comparison.id, id: crypto.randomUUID(), kind: 'answer', answer })).status,
+    201,
+  );
+  await receive(agent, null, null, { DRY_RUN: 'true' }, outbox);
+  assert.deepEqual(await queue(), []);
+  const result = await tool('swipe_status', { id: fixture.id });
+  assert.equal(result.state, 'resolved');
+  assert.deepEqual(result.answers[0].labels, ['Second']);
+  assert.equal(result.note, answer.comment);
+  const notification = await tool('swipe_notify', { project: 'Test', title: 'Update', summary: 'done' });
+  await publishOutbox(outbox, { PROJECTS: '*' }, agent);
+  const info = (await feed()).find((e) => e.interaction?.type === 'info');
+  assert.equal(
+    (await submit({ event_id: info.id, id: crypto.randomUUID(), kind: 'approve' })).status,
+    400,
+  );
+  assert.equal((await submit({ event_id: info.id, id: crypto.randomUUID(), kind: 'skip' })).status, 201);
+  await receive(agent, null, null, {}, outbox);
+  assert.ok((await tool('swipe_status', { id: notification.id })).dismissed);
   env.AUTH_MODE = 'access';
   assert.equal((await call('/api/events', owner)).status, 401);
 });

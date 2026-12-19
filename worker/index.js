@@ -1,3 +1,4 @@
+import { validInteraction, normalizeAnswer, cardFromRow, keyPattern } from './interaction.js';
 import { preferences, providers, saveSummary } from './preferences.js';
 import { bearer, owner } from './auth.js';
 
@@ -14,7 +15,7 @@ async function ingest(req, { DB, MEDIA }) {
   check(req.headers.get('content-type')?.startsWith('multipart/form-data'));
   const data = await req.formData().catch(() => null);
   check(data);
-  const media = data.get('media');
+  const media = data.getAll('media');
   const e = JSON.parse(data.get('event'));
   check(
     e &&
@@ -24,27 +25,56 @@ async function ingest(req, { DB, MEDIA }) {
       typeof e.branch === 'string' &&
       e.branch.length <= 256 &&
       statuses.includes(e.status) &&
-      validText(e.summary, 2000) &&
+      (validText(e.summary, 2000) || (e.interaction?.source === 'mcp' && e.summary === '')) &&
       (e.subtitle == null || validText(e.subtitle, 700)) &&
-      validText(e.url, 2048) &&
-      URL.canParse(e.url) &&
-      ['https:', 't3-thread:'].includes(new URL(e.url).protocol) &&
+      ((e.interaction?.source === 'mcp' && e.url === '') ||
+        (validText(e.url, 2048) &&
+          URL.canParse(e.url) &&
+          ['https:', 't3-thread:'].includes(new URL(e.url).protocol))) &&
       validText(e.created_at, 40) &&
       Number.isFinite(Date.parse(e.created_at)),
   );
   check(
-    media?.size > 0 &&
-      media.size <= 8 * 1024 * 1024 &&
-      ['image/svg+xml', 'image/png', 'image/jpeg', 'image/webp'].includes(media.type),
+    media.length >= 1 &&
+      media.length <= 6 &&
+      media.every(
+        (file) =>
+          file.size > 0 &&
+          file.size <= 8 * 1024 * 1024 &&
+          ['image/svg+xml', 'image/png', 'image/jpeg', 'image/webp'].includes(file.type),
+      ),
   );
+  check(!e.interaction || validInteraction(e.interaction, e.status, media.length));
+  const interaction = e.interaction ? JSON.stringify(e.interaction) : null;
+  const review = e.review ? JSON.stringify(e.review) : null;
+  check(!review || review.length <= 4096);
   const find = () => DB.prepare('SELECT id FROM events WHERE dedupe_key=?').bind(e.dedupe_key).first();
   const old = await find();
-  if (old) return json(old);
+  if (old) {
+    // Refresh a question imported before structured choices existed. Never replace an answer.
+    if (e.interaction?.source === 'native') {
+      await DB.prepare(
+        `UPDATE events SET interaction=?,summary=?,retired=0 WHERE id=? AND status='pending_question'
+        AND (interaction IS NULL OR interaction=?) AND NOT EXISTS (SELECT 1 FROM actions WHERE event_id=?)`,
+      )
+        .bind(interaction, e.summary, old.id, interaction, old.id)
+        .run();
+    }
+    return json(old);
+  }
   const id = crypto.randomUUID();
   const key = 'covers/' + id;
-  await MEDIA.put(key, await media.arrayBuffer(), { httpMetadata: { contentType: media.type } });
+  const keys = media.map((_, i) => (i ? key + '/' + i : key));
+  try {
+    for (const [i, file] of media.entries()) {
+      await MEDIA.put(keys[i], await file.arrayBuffer(), { httpMetadata: { contentType: file.type } });
+    }
+  } catch (error) {
+    await MEDIA.delete(keys);
+    throw error;
+  }
   const result = await DB.prepare(
-    'INSERT INTO events (id,dedupe_key,project,title,branch,status,url,summary,created_at,media_key,subtitle) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING',
+    'INSERT INTO events (id,dedupe_key,project,title,branch,status,url,summary,created_at,media_key,subtitle,interaction,review,media_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING',
   )
     .bind(
       id,
@@ -58,10 +88,13 @@ async function ingest(req, { DB, MEDIA }) {
       new Date(e.created_at).toISOString(),
       key,
       e.subtitle ?? null,
+      interaction,
+      review,
+      media.length,
     )
     .run();
   if (result.meta.changes) return json({ id }, 201);
-  await MEDIA.delete(key);
+  await MEDIA.delete(keys);
   return json(await find());
 }
 
@@ -71,21 +104,35 @@ async function decision(req, DB) {
     body &&
       uuid.test(body.id) &&
       uuid.test(body.event_id) &&
-      ['approve', 'skip', 'comment'].includes(body.kind),
+      ['approve', 'skip', 'comment', 'answer'].includes(body.kind),
   );
   const { id, event_id, kind } = body;
   const text = kind === 'comment' ? typeof body.text === 'string' && body.text.trim() : '';
   check(kind !== 'comment' || validText(text, 2000));
-  const event = await DB.prepare('SELECT status FROM events WHERE id=?').bind(event_id).first();
+  const event = await DB.prepare('SELECT status,interaction FROM events WHERE id=? AND retired=0')
+    .bind(event_id)
+    .first();
   check(event, 404);
   check(kind !== 'approve' || ['turn_completed', 'pr_ready'].includes(event.status));
+  const interaction = event.interaction && JSON.parse(event.interaction);
+  let answer = null;
+  if (interaction?.type === 'info') check(kind === 'skip');
+  else if (interaction) {
+    check(kind === 'answer');
+    const normalized = normalizeAnswer(interaction, body.answer);
+    check(normalized);
+    answer = JSON.stringify(normalized);
+  } else check(kind !== 'answer');
+  // The original actions table allows three kinds. An answer is a structured
+  // reply distinguished by answer IS NOT NULL, never executable free text.
+  const storedKind = kind === 'answer' ? 'comment' : kind;
   const result = await DB.prepare(
-    'INSERT INTO actions(id,event_id,kind,text) VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
+    'INSERT INTO actions(id,event_id,kind,text,answer) SELECT ?,?,?,?,? FROM events WHERE id=? AND retired=0 AND interaction IS ? ON CONFLICT DO NOTHING',
   )
-    .bind(id, event_id, kind, text)
+    .bind(id, event_id, storedKind, text, answer, event_id, event.interaction)
     .run();
   const row = await DB.prepare('SELECT * FROM actions WHERE event_id=?').bind(event_id).first();
-  check(row?.id === id && row.kind === kind && row.text === text, 409);
+  check(row?.id === id && row.kind === storedKind && row.text === text && row.answer === answer, 409);
   return json({ delivery: row.delivery }, result.meta.changes ? 201 : 200);
 }
 async function bridge(req, path, env) {
@@ -95,12 +142,38 @@ async function bridge(req, path, env) {
     check(await providers(DB, await req.json()));
     return json({ ok: true });
   }
+  if (path === '/api/bridge/questions/sync' && req.method === 'POST') {
+    const keys = (await req.json())?.keys;
+    check(Array.isArray(keys) && keys.every((k) => typeof k === 'string' && keyPattern.test(k)));
+    // A temporarily archived project may return with the same open request.
+    // The local journal already knows its card, so reconcile both directions.
+    const encoded = JSON.stringify(keys);
+    const [result] = await DB.batch([
+      DB.prepare(
+        `UPDATE events SET retired=1 WHERE status='pending_question'
+        AND retired=0 AND COALESCE(json_extract(interaction,'$.source'),'native')='native'
+        AND dedupe_key NOT IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM actions WHERE event_id=events.id)`,
+      ).bind(encoded),
+      DB.prepare(
+        `UPDATE events SET retired=0 WHERE retired=1 AND status='pending_question'
+        AND json_extract(interaction,'$.source')='native'
+        AND dedupe_key IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM actions WHERE event_id=events.id)`,
+      ).bind(encoded),
+    ]);
+    return json({ retired: result.meta.changes });
+  }
   if (path === '/api/bridge/events' && req.method === 'POST') return ingest(req, env);
   if (path === '/api/bridge/actions' && req.method === 'GET') {
     const { results } = await DB.prepare(
-      `SELECT a.id,a.kind,a.text,a.event_id,e.dedupe_key FROM actions a JOIN events e ON e.id=a.event_id WHERE a.delivery='queued' ORDER BY a.created_at LIMIT 30`,
+      `SELECT a.id,CASE WHEN a.answer IS NULL THEN a.kind ELSE 'answer' END AS kind,
+       a.text,a.answer,a.event_id,e.dedupe_key,json_extract(e.interaction,'$.source') AS source FROM actions a JOIN events e ON e.id=a.event_id WHERE a.delivery='queued' ORDER BY a.created_at LIMIT 30`,
     ).all();
-    return json({ actions: results, settings: await preferences(DB) });
+    return json({
+      actions: results.map((row) => ({ ...row, answer: row.answer && JSON.parse(row.answer) })),
+      settings: await preferences(DB),
+    });
   }
   const match = path.match(/^\/api\/bridge\/actions\/([a-f0-9-]+)\/ack$/);
   if (match && req.method === 'POST') {
@@ -122,18 +195,20 @@ async function route(req, env) {
   if (path === '/health' && req.method === 'GET') return json({ ok: true });
   if (req.method === 'POST') {
     const size = Number(req.headers.get('content-length') || 0);
-    check(size > 0 && size <= (path === '/api/bridge/events' ? 9 * 1024 * 1024 : 16384), 413);
+    check(size > 0 && size <= (path === '/api/bridge/events' ? 9 * 1024 * 1024 : 128 * 1024), 413);
   }
   if (path.startsWith('/api/bridge/') || path === '/api/bridge') return bridge(req, path, env);
   if (path.startsWith('/api/') || env.AUTH_MODE !== 'passcode') check(await owner(req, env), 401);
   if (path === '/api/settings' && req.method === 'GET') return json(await preferences(env.DB));
   if (path === '/api/events' && req.method === 'GET') {
     const { results } = await env.DB.prepare(
-      `SELECT e.id,e.title,e.project,e.branch,e.status,e.url,e.summary,e.subtitle,e.created_at,a.delivery,a.kind AS decision_kind,'/api/media/'||e.id AS media_url
- FROM events e LEFT JOIN actions a ON a.event_id=e.id
- ORDER BY e.created_at DESC LIMIT 150`,
+      `SELECT e.id,e.title,e.project,e.branch,e.status,e.url,e.summary,e.subtitle,e.created_at,
+       e.interaction,e.review,e.media_count,a.delivery,
+       CASE WHEN a.answer IS NULL THEN a.kind ELSE 'answer' END AS decision_kind
+       FROM events e LEFT JOIN actions a ON a.event_id=e.id WHERE e.retired=0
+       ORDER BY (e.status='pending_question' AND a.id IS NULL) DESC, e.created_at DESC LIMIT 150`,
     ).all();
-    return json({ events: results });
+    return json({ events: results.map(cardFromRow) });
   }
   if (['/api/actions', '/api/settings'].includes(path) && req.method === 'POST') {
     check(!req.headers.has('origin') || req.headers.get('origin') === url.origin, 403);
@@ -145,10 +220,16 @@ async function route(req, env) {
     return decision(req, env.DB);
   }
   if (path.startsWith('/api/media/') && req.method === 'GET') {
-    const key = await env.DB.prepare('SELECT media_key FROM events WHERE id=?')
-      .bind(path.slice(11))
-      .first('media_key');
-    const obj = key && (await env.MEDIA.get(key));
+    const match = path.match(/^\/api\/media\/([a-f0-9-]+)(?:\/([1-5]))?$/);
+    check(match && uuid.test(match[1]), 404);
+    const record = await env.DB.prepare(
+      'SELECT media_key,media_count FROM events WHERE id=? AND retired=0',
+    )
+      .bind(match[1])
+      .first();
+    const index = Number(match[2] || 0);
+    check(record && index < record.media_count, 404);
+    const obj = await env.MEDIA.get(record.media_key + (index ? '/' + index : ''));
     check(obj, 404);
     return new Response(obj.body, {
       headers: {

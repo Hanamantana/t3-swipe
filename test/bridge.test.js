@@ -259,13 +259,11 @@ test('right swipe settles the same completed run without sending a message, even
   const state = journal(':memory:');
   const { dedupe_key } = snapshot(db, config, '')[0];
   const setPR = (state) =>
-    db
-      .prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?')
-      .run(
-        JSON.stringify({
-          pullRequests: [{ number: 12, snapshot: { state, isDraft: false, checksState: 'passing' } }],
-        }),
-      );
+    db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
+      JSON.stringify({
+        pullRequests: [{ number: 12, snapshot: { state, isDraft: false, checksState: 'passing' } }],
+      }),
+    );
   const actions = [];
   const calls = [];
   const run = (id, key, cfg = config) =>
@@ -300,4 +298,172 @@ test('right swipe settles the same completed run without sending a message, even
   assert.equal(await run('completed', dedupe_key), 'failed');
   assert.equal(calls.length, 2);
   assert.deepEqual(actions, []);
+});
+
+test('event.review attaches only available PR metadata on completed and pr_ready cards', () => {
+  const db = source();
+  // Partial PR snapshot: no invented counts or reviewDecision or unresolvedComments.
+  db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
+    JSON.stringify({
+      branch: 'feat/review',
+      pullRequests: [
+        {
+          number: 42,
+          snapshot: { state: 'open', isDraft: false, checksState: 'passing' },
+        },
+      ],
+    }),
+  );
+  const [prEvent] = snapshot(db, config, '');
+  assert.equal(prEvent.status, 'pr_ready');
+  assert.deepEqual(prEvent.review, { state: 'open', number: 42, checks: 'passing' });
+
+  // Full PR snapshot including counts and optional unresolvedComments.
+  db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
+    JSON.stringify({
+      branch: 'feat/review',
+      pullRequests: [
+        {
+          number: 42,
+          snapshot: {
+            state: 'open',
+            isDraft: false,
+            checksState: 'passing',
+            changedFiles: 5,
+            additions: 120,
+            deletions: 30,
+            reviewDecision: 'approved',
+            unresolvedComments: 2,
+          },
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(snapshot(db, config, '')[0].review, {
+    state: 'open',
+    number: 42,
+    checks: 'passing',
+    changedFiles: 5,
+    additions: 120,
+    deletions: 30,
+    reviewDecision: 'approved',
+    unresolvedComments: 2,
+  });
+
+  // Merged PR on completed turn still attaches available review metadata.
+  db.prepare('UPDATE orchestration_v2_projection_threads SET payload_json=?').run(
+    JSON.stringify({
+      branch: 'feat/review',
+      pullRequests: [
+        {
+          number: 42,
+          snapshot: {
+            state: 'merged',
+            isDraft: false,
+            checksState: 'passing',
+            changedFiles: 5,
+            additions: 120,
+            deletions: 30,
+            reviewDecision: 'approved',
+          },
+        },
+      ],
+    }),
+  );
+  const [doneEvent] = snapshot(db, config, '');
+  assert.equal(doneEvent.status, 'turn_completed');
+  assert.deepEqual(doneEvent.review, {
+    state: 'merged',
+    number: 42,
+    checks: 'passing',
+    changedFiles: 5,
+    additions: 120,
+    deletions: 30,
+    reviewDecision: 'approved',
+  });
+  assert.equal('unresolvedComments' in doneEvent.review, false);
+
+  // Error cards omit event.review.
+  db.exec("UPDATE orchestration_v2_projection_runs SET status='failed'");
+  assert.equal(snapshot(db, config, '')[0].review, undefined);
+});
+
+test('pendingKeys matches emitted pending user_input keys and excludes permission tools', async () => {
+  const { pendingKeys } = await import('../bridge/source.js');
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE projection_projects(project_id,title,deleted_at,archived_at);
+    INSERT INTO projection_projects VALUES(1,'Example',NULL,NULL);
+    INSERT INTO projection_projects VALUES(2,'Other',NULL,NULL);
+    CREATE TABLE orchestration_v2_projection_threads(thread_id,project_id,title,updated_at,payload_json,deleted_at,archived_at);
+    INSERT INTO orchestration_v2_projection_threads VALUES('t1',1,'Main','2026-01-01T00:00:00Z','{"branch":"main"}',NULL,NULL);
+    INSERT INTO orchestration_v2_projection_threads VALUES('t2',2,'Ignored','2026-01-01T00:00:00Z','{"branch":"main"}',NULL,NULL);
+    CREATE TABLE orchestration_v2_projection_runs(thread_id,run_id,status,ordinal,completed_at);
+    INSERT INTO orchestration_v2_projection_runs VALUES('t1','run1','running',1,NULL);
+    INSERT INTO orchestration_v2_projection_runs VALUES('t2','run2','running',1,NULL);
+    CREATE TABLE orchestration_v2_projection_runtime_requests(runtime_request_id,thread_id,node_id,kind,status,created_at,payload_json);
+    INSERT INTO orchestration_v2_projection_runtime_requests VALUES('req-perm','t1','n0','command','pending','2026-01-01T00:00:01Z','{"responseCapability":{"type":"live","providerSessionId":"s1"}}');
+    INSERT INTO orchestration_v2_projection_runtime_requests VALUES('req-q1','t1','n1','user_input','pending','2026-01-01T00:00:02Z','{"responseCapability":{"type":"live","providerSessionId":"s1"}}');
+    INSERT INTO orchestration_v2_projection_runtime_requests VALUES('req-q2','t1','n2','user_input','pending','2026-01-01T00:00:03Z','{"responseCapability":{"type":"live","providerSessionId":"s1"}}');
+    INSERT INTO orchestration_v2_projection_runtime_requests VALUES('req-dead','t1','n3','user_input','pending','2026-01-01T00:00:04Z','{"responseCapability":{"type":"not_resumable","reason":"closed"}}');
+    INSERT INTO orchestration_v2_projection_runtime_requests VALUES('req-other','t2','n4','user_input','pending','2026-01-01T00:00:05Z','{"responseCapability":{"type":"live","providerSessionId":"s2"}}');
+    CREATE TABLE orchestration_v2_projection_turn_items(thread_id,node_id,run_id,ordinal,type,payload_json);
+    INSERT INTO orchestration_v2_projection_turn_items VALUES('t1','n1','run1',1,'user_input_request','{"requestId":"req-q1","questions":[{"id":"q1","header":"Env","question":"Which env?","options":[{"label":"Dev","description":"dev"},{"label":"Prod","description":"prod"}]}]}');
+    INSERT INTO orchestration_v2_projection_turn_items VALUES('t1','n2','run1',2,'user_input_request','{"requestId":"req-q2","questions":[{"id":"q2","header":"Mode","question":"Fast?","options":[{"label":"Yes","description":"y"},{"label":"No","description":"n"}]}]}');
+    INSERT INTO orchestration_v2_projection_turn_items VALUES('t1','n3','run1',3,'user_input_request','{"requestId":"req-dead","questions":[{"id":"q3","header":"Dead","question":"Gone?","options":[]}]}');
+    INSERT INTO orchestration_v2_projection_turn_items VALUES('t2','n4','run2',1,'user_input_request','{"requestId":"req-other","questions":[{"id":"q4","header":"Other","question":"No?","options":[]}]}');
+    CREATE TABLE orchestration_v2_projection_messages(run_id,role,streaming,created_at,payload_json);
+  `);
+  const events = snapshot(db, config, '2026-12-01T00:00:00Z');
+  assert.equal(events.length, 2);
+  assert.ok(events.every((e) => e.status === 'pending_question'));
+  assert.equal(events[0].interaction.type, 'decision');
+  assert.equal(events[1].interaction.type, 'decision');
+  const keys = pendingKeys(db, config);
+  assert.deepEqual(keys, new Set(events.map((e) => e.dedupe_key)));
+});
+
+test('comment fallback is rejected on pending_question cards and retained on non-question cards', async () => {
+  const db = source();
+  const state = journal(':memory:');
+  const [done] = snapshot(db, config, '');
+  state.prepare('INSERT INTO sent VALUES(?,?,?)').run(done.dedupe_key, 'demo', 'done-card');
+  const sent = [];
+  const resDone = await deliver(
+    {
+      id: 'c-done',
+      kind: 'comment',
+      text: 'Looks good',
+      event_id: 'done-card',
+      dedupe_key: done.dedupe_key,
+    },
+    state,
+    db,
+    config,
+    (...args) => sent.push(args),
+  );
+  assert.equal(resDone, 'delivered');
+  assert.equal(sent.length, 1);
+
+  db.exec(`UPDATE orchestration_v2_projection_runs SET status='running';
+    INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('demo','q-live','pending','user_input','2026-01-01T00:01:00Z');
+    INSERT INTO orchestration_v2_projection_turn_items VALUES ('demo','user_input_request','run','{"requestId":"q-live","questions":[{"id":"q1","header":"Pick","question":"Which?","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}]}');`);
+  const [qEvent] = snapshot(db, config, '');
+  assert.equal(qEvent.status, 'pending_question');
+  state.prepare('INSERT INTO sent VALUES(?,?,?)').run(qEvent.dedupe_key, 'demo', 'q-card');
+  const resQ = await deliver(
+    {
+      id: 'c-q',
+      kind: 'comment',
+      text: 'Try fallback',
+      event_id: 'q-card',
+      dedupe_key: qEvent.dedupe_key,
+    },
+    state,
+    db,
+    config,
+    (...args) => sent.push(args),
+  );
+  assert.equal(resQ, 'failed');
+  assert.equal(sent.length, 1);
 });

@@ -1,8 +1,10 @@
+import { cleanLine, cleanSummary } from './text.js';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { buildInteraction, computeRawQuestionFingerprint, summarizeInteraction } from './questions.js';
 
 export function openSource(cfg) {
   const base = cfg.T3_HOME || join(homedir(), '.t3');
@@ -15,181 +17,202 @@ export function openSource(cfg) {
   return db;
 }
 
-const SUMMARY_MAX = 700;
-const REDACT_RE =
-  /((?:bearer\s+|[\w-]*(?:pass(?:word|code)|secret|token|api[_-]?key)\s*[:=]\s*)\S+)|(?:mailto:)?[^\s@|()<>[\]`'"]+@[^\s@|()<>[\]`'"]+\.[^\s@|()<>[\]`'",;:.]+|[\w-]{32,}/gi;
-const LINK_RE = /!?\[(?:[^[\]]|\[[^[\]]*\])*\]\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)/g;
-
-function normalizeNewlines(value) {
-  return String(value || '').replace(/\r\n?/g, '\n');
-}
-
-function stripFencedCode(text) {
-  const lines = text.split('\n');
-  const out = [];
-  let fence = null;
-  for (const line of lines) {
-    if (fence) {
-      const closeMatch = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
-      if (closeMatch && closeMatch[1][0] === fence.char && closeMatch[1].length >= fence.len) {
-        fence = null;
-      }
-      continue;
-    }
-    const openMatch = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/);
-    if (openMatch && (openMatch[2][0] === '~' || !openMatch[3].includes('`'))) {
-      fence = { char: openMatch[2][0], len: openMatch[2].length };
-      out.push(`${openMatch[1]}[…]`);
-      continue;
-    }
-    out.push(line);
-  }
-  return out.join('\n').replace(/[ \t]*`{3,}[\s\S]*?(?:`{3,}|$)[ \t]*/g, (match, offset, source) => {
-    const hasBefore = offset > 0 && source[offset - 1] !== '\n';
-    const end = offset + match.length;
-    const hasAfter = end < source.length && source[end] !== '\n';
-    return `${hasBefore ? ' ' : ''}[…]${hasAfter ? ' ' : ''}`;
-  });
-}
-
-function countChar(text, ch) {
-  let count = 0;
-  for (const c of text) {
-    if (c === ch) count++;
-  }
-  return count;
-}
-
-function hasUnclosedParen(text) {
-  let depth = 0;
-  for (const c of text) {
-    if (c === '(') depth++;
-    else if (c === ')' && depth > 0) depth--;
-  }
-  return depth > 0;
-}
-
-function redact(text) {
-  return text.replace(REDACT_RE, (_match, cred, offset, source) => {
-    if (!cred) return '[redacted]';
-    const lineStart = source.lastIndexOf('\n', offset - 1) + 1;
-    const before = source.slice(lineStart, offset);
-    let suffix = '';
-    while (cred.length > 0) {
-      const last = cred.at(-1);
-      if (last === '`' && countChar(before, '`') % 2 === 1) {
-        suffix = '`' + suffix;
-        cred = cred.slice(0, -1);
-      } else if (last === ')' && hasUnclosedParen(before)) {
-        suffix = ')' + suffix;
-        cred = cred.slice(0, -1);
-      } else {
-        break;
-      }
-    }
-    return `[redacted]${suffix}`;
-  });
-}
-
-function trimLoneSurrogate(text) {
-  if (!text) return text;
-  const code = text.charCodeAt(text.length - 1);
-  return code >= 0xd800 && code <= 0xdbff ? text.slice(0, -1) : text;
-}
-
-function cutWord(text, limit) {
-  if (limit <= 0) return '';
-  if (limit >= text.length || /\s/.test(text[limit])) return text.slice(0, limit);
-  const candidate = text.slice(0, limit);
-  let i = candidate.length - 1;
-  while (i >= 0 && !/\s/.test(candidate[i])) i--;
-  return i > 0 ? candidate.slice(0, i) : candidate;
-}
-
-function findUnclosedLinkStart(text) {
-  const openDest = text.lastIndexOf('](');
-  if (openDest === -1) return -1;
-  if (text.indexOf(')', openDest + 2) !== -1) return -1;
-  let depth = 1;
-  for (let i = openDest - 1; i >= 0; i--) {
-    if (text[i] === ']') depth++;
-    else if (text[i] === '[') {
-      depth--;
-      if (depth === 0) return i > 0 && text[i - 1] === '!' ? i - 1 : i;
-    }
-  }
-  return -1;
-}
-
-function formatLinkLabel(linkPrefix, budget) {
-  const split = linkPrefix.indexOf('](');
-  const labelStart = linkPrefix.startsWith('![') ? 2 : 1;
-  const raw = split > labelStart ? linkPrefix.slice(labelStart, split) : linkPrefix.slice(labelStart);
-  const cleanLabel = raw.trim();
-  if (!cleanLabel) return '…';
-  if (cleanLabel.length <= budget) return `${cleanLabel}…`;
-  return `${trimLoneSurrogate(cutWord(cleanLabel, budget))}…`;
-}
-
-function truncateSummary(text, max) {
-  if (text.length <= max) return text;
-  const budget = max - 1;
-  let safeEnd = budget;
-
-  for (const m of text.matchAll(LINK_RE)) {
-    const start = m.index;
-    const end = start + m[0].length;
-    if (start < budget && end > budget) {
-      if (!text.slice(0, start).trim()) return formatLinkLabel(m[0], budget);
-      safeEnd = start;
-      break;
-    }
-    if (start >= budget) break;
-  }
-
-  const unclosedStart = findUnclosedLinkStart(text.slice(0, safeEnd));
-  if (unclosedStart !== -1) {
-    if (!text.slice(0, unclosedStart).trim()) {
-      return formatLinkLabel(text.slice(unclosedStart, safeEnd), budget);
-    }
-    safeEnd = unclosedStart;
-  }
-
-  const lineLimit = Math.min(safeEnd, max - 2);
-  const lastNewline = text.lastIndexOf('\n', lineLimit);
-  if (
-    lastNewline >= Math.floor(max * 0.5) ||
-    (safeEnd < budget && lastNewline > 0 && !text.slice(lastNewline + 1, safeEnd).trim())
-  ) {
-    const lines = text.slice(0, lastNewline).replace(/[\s]+$/g, '');
-    if (lines) return lines.length <= max - 2 ? `${lines}\n…` : lines;
-  }
-
-  let prefix = trimLoneSurrogate(cutWord(text, safeEnd)).replace(/\s+$/g, '');
-  if (!prefix) prefix = trimLoneSurrogate(text.slice(0, budget)).replace(/\s+$/g, '');
-  return prefix ? `${prefix}…` : '…';
-}
-
-export function cleanSummary(value, max = SUMMARY_MAX) {
-  const cleaned = redact(stripFencedCode(normalizeNewlines(value)))
-    .replace(/[ \t]+$/gm, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .replace(/^\n+|\n+$/g, '');
-  return truncateSummary(cleaned, max);
-}
-
-function clean(value, max) {
-  return redact(stripFencedCode(normalizeNewlines(value)))
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, max);
-}
+export { cleanLine, cleanSummary } from './text.js';
 const prefix = 'orchestration_v2_projection_';
-export function snapshot(db, cfg, since, threadId = null) {
-  const projects = (cfg.PROJECTS || '')
+const schemaCache = new WeakMap();
+
+function tableColumns(db, table) {
+  let cached = schemaCache.get(db);
+  if (!cached) {
+    cached = new Map();
+    schemaCache.set(db, cached);
+  }
+  if (!cached.has(table)) {
+    const cols = new Set(
+      db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((c) => c.name),
+    );
+    cached.set(table, cols);
+  }
+  return cached.get(table);
+}
+
+function keyFor(env, threadId, kind, version) {
+  return createHash('sha256')
+    .update(JSON.stringify([env, threadId, kind, version]))
+    .digest('hex');
+}
+
+function parseJson(value) {
+  if (typeof value !== 'string' || !value) return null;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+function projectAllowlist(cfg) {
+  return (cfg.PROJECTS || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+function isThreadAllowed(row, t, projects) {
+  if (!projects.includes('*') && !projects.includes(row.project)) return false;
+  if (t.lineage?.relationshipToParent === 'subagent' || row.thread_id.startsWith('-')) return false;
+  return true;
+}
+
+function extractReview(pullRequests, primaryPr = null) {
+  if (!Array.isArray(pullRequests) || pullRequests.length === 0) return null;
+  const candidate =
+    primaryPr ||
+    pullRequests
+      .filter(
+        (p) =>
+          p?.snapshot &&
+          typeof p.snapshot.state === 'string' &&
+          Number.isInteger(p.number) &&
+          p.number > 0,
+      )
+      .sort((a, b) => {
+        const aOpen = a.snapshot.state === 'open' ? 1 : 0;
+        const bOpen = b.snapshot.state === 'open' ? 1 : 0;
+        if (aOpen !== bOpen) return bOpen - aOpen;
+        const aStamp = a.snapshot.updatedAt || a.linkedAt || '';
+        const bStamp = b.snapshot.updatedAt || b.linkedAt || '';
+        return String(bStamp).localeCompare(String(aStamp));
+      })[0];
+  if (!candidate?.snapshot || typeof candidate.snapshot !== 'object') return null;
+  const snap = candidate.snapshot;
+  const review = {};
+  if (typeof snap.state === 'string' && snap.state.trim()) {
+    review.state = cleanLine(snap.state, 32);
+  }
+  if (Number.isInteger(candidate.number) && candidate.number > 0) {
+    review.number = candidate.number;
+  }
+  if (typeof snap.checksState === 'string' && snap.checksState.trim()) {
+    review.checks = cleanLine(snap.checksState, 32);
+  }
+  for (const field of ['changedFiles', 'additions', 'deletions']) {
+    if (Number.isInteger(snap[field]) && snap[field] >= 0) {
+      review[field] = snap[field];
+    }
+  }
+  if (typeof snap.reviewDecision === 'string' && snap.reviewDecision.trim()) {
+    review.reviewDecision = cleanLine(snap.reviewDecision, 64);
+  }
+  const unresolved =
+    Number.isInteger(snap.unresolvedComments) && snap.unresolvedComments >= 0
+      ? snap.unresolvedComments
+      : Number.isInteger(candidate.unresolvedComments) && candidate.unresolvedComments >= 0
+        ? candidate.unresolvedComments
+        : null;
+  if (unresolved !== null) {
+    review.unresolvedComments = unresolved;
+  }
+  return Object.keys(review).length > 0 ? review : null;
+}
+
+function makeStatements(db) {
+  const reqCols = tableColumns(db, `${prefix}runtime_requests`);
+  const itemCols = tableColumns(db, `${prefix}turn_items`);
+  const hasReqNode = reqCols.has('node_id');
+  const hasReqPayload = reqCols.has('payload_json');
+  const hasItemNode = itemCols.has('node_id');
+  const hasItemRun = itemCols.has('run_id');
+  const hasItemOrdinal = itemCols.has('ordinal');
+
+  const reqSelect = [
+    'runtime_request_id',
+    'created_at',
+    'kind',
+    hasReqNode ? 'node_id' : 'NULL AS node_id',
+    hasReqPayload ? 'payload_json' : 'NULL AS payload_json',
+  ].join(',');
+
+  const useNodeMatch = hasReqNode && hasItemNode;
+  const itemSelect = ['payload_json', hasItemRun ? 'run_id' : 'NULL AS run_id'].join(',');
+  const itemWhere = useNodeMatch
+    ? `thread_id=? AND node_id=? AND type='user_input_request' AND json_extract(payload_json,'$.requestId')=?`
+    : `thread_id=? AND type='user_input_request' AND run_id=? AND json_extract(payload_json,'$.requestId')=?`;
+  const itemOrder = hasItemOrdinal ? ' ORDER BY ordinal ASC LIMIT 1' : ' LIMIT 1';
+
+  return {
+    useNodeMatch,
+    latest: db.prepare(
+      `SELECT run_id,status,completed_at FROM ${prefix}runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1`,
+    ),
+    requests: db.prepare(
+      `SELECT ${reqSelect} FROM ${prefix}runtime_requests WHERE thread_id=? AND status='pending'`,
+    ),
+    question: db.prepare(`SELECT ${itemSelect} FROM ${prefix}turn_items WHERE ${itemWhere}${itemOrder}`),
+    last: db.prepare(
+      `SELECT json_extract(payload_json,'$.text') AS text FROM ${prefix}messages WHERE run_id=? AND role='assistant' AND streaming=0 ORDER BY created_at DESC LIMIT 1`,
+    ),
+  };
+}
+
+function loadPendingUserInputs(stmts, threadId, latestRun, pendingRows) {
+  const entries = [];
+  for (const q of pendingRows) {
+    if (q.kind !== 'user_input') continue;
+    const reqPayload = parseJson(q.payload_json);
+    const capabilityType = reqPayload?.responseCapability?.type ?? null;
+    if (capabilityType === 'not_resumable') continue;
+
+    const item = stmts.useNodeMatch
+      ? q.node_id !== null
+        ? stmts.question.get(threadId, q.node_id, q.runtime_request_id)
+        : null
+      : stmts.question.get(threadId, latestRun.run_id, q.runtime_request_id);
+    if (!item) continue;
+
+    const itemPayload = parseJson(item.payload_json);
+    if (!itemPayload || !Array.isArray(itemPayload.questions)) continue;
+
+    const messageMode = capabilityType === 'message' || itemPayload.responseMode === 'message';
+    const itemRunId = item.run_id ?? latestRun.run_id;
+    // Blocking (live) requests belong to the latest run; message-mode requests stay pending across turns.
+    if (
+      !messageMode &&
+      item.run_id != null &&
+      latestRun.run_id != null &&
+      item.run_id !== latestRun.run_id
+    ) {
+      continue;
+    }
+
+    const interaction = buildInteraction(itemPayload.questions);
+    if (!interaction) continue;
+
+    entries.push({
+      requestId: q.runtime_request_id,
+      createdAt: q.created_at,
+      runId: itemRunId,
+      messageMode,
+      responseCapabilityType: capabilityType,
+      rawQuestions: itemPayload.questions,
+      interaction,
+    });
+  }
+  return entries;
+}
+
+function buildUrl(cfg, threadId) {
+  return (
+    (cfg.T3_LINK_PREFIX || 't3-thread://v2/' + cfg.T3_ENVIRONMENT + '/') +
+    encodeURIComponent(threadId).replaceAll('%3A', ':')
+  );
+}
+
+export function snapshot(db, cfg, since, threadId = null) {
+  const projects = projectAllowlist(cfg);
   const threads = db
     .prepare(
       `SELECT t.thread_id,t.title,t.payload_json,p.title project
@@ -198,87 +221,150 @@ export function snapshot(db, cfg, since, threadId = null) {
  AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL`,
     )
     .all(threadId || since);
-  const latest = db.prepare(
-    `SELECT run_id,status,completed_at FROM ${prefix}runs WHERE thread_id=? ORDER BY ordinal DESC LIMIT 1`,
-  );
-  const requests = db.prepare(
-    `SELECT runtime_request_id,created_at,kind FROM ${prefix}runtime_requests WHERE thread_id=? AND status='pending'`,
-  );
-  const question = db.prepare(
-    `SELECT payload_json FROM ${prefix}turn_items WHERE thread_id=? AND type='user_input_request' AND run_id=? AND json_extract(payload_json,'$.requestId')=?`,
-  );
-  const last = db.prepare(
-    `SELECT json_extract(payload_json,'$.text') AS text FROM ${prefix}messages WHERE run_id=? AND role='assistant' AND streaming=0 ORDER BY created_at DESC LIMIT 1`,
-  );
+  const stmts = makeStatements(db);
   const events = [];
   for (const row of threads) {
-    if (!projects.includes('*') && !projects.includes(row.project)) continue;
     const id = row.thread_id;
-    const t = JSON.parse(row.payload_json);
-    if (t.lineage?.relationshipToParent === 'subagent' || id.startsWith('-')) continue;
-    const run = latest.get(id);
+    const t = parseJson(row.payload_json);
+    if (!t || !isThreadAllowed(row, t, projects)) continue;
+    const run = stmts.latest.get(id);
     if (!run) continue;
-    const pending = requests.all(id);
-    let status,
-      summary,
-      stamp = run.completed_at,
-      revision = run.run_id;
-    if (pending.length) {
-      if (pending.length !== 1 || pending[0].kind !== 'user_input') continue;
-      const q = pending[0];
-      const item = question.get(id, run.run_id, q.runtime_request_id);
-      if (!item) continue;
-      const questions = JSON.parse(item.payload_json).questions;
-      if (questions.length !== 1) continue;
-      const prompt = questions[0];
-      summary = [prompt.question, ...(prompt.options || []).map((x) => x.label || x.title || x)].join(
-        ' · ',
-      );
-      revision = q.runtime_request_id;
-      stamp = q.created_at;
-      status = 'pending_question';
-    } else if (['completed', 'failed'].includes(run.status)) {
-      const pr = t.pullRequests?.find(
-        (p) =>
-          p.snapshot?.state === 'open' && !p.snapshot.isDraft && p.snapshot.checksState === 'passing',
-      );
-      status = run.status === 'failed' ? 'error' : pr ? 'pr_ready' : 'turn_completed';
-      if (status === 'pr_ready') {
-        revision += ':' + pr.number;
-        stamp = [pr.snapshot.updatedAt, pr.linkedAt, stamp].filter(Boolean).sort().at(-1);
-      }
-      summary =
-        last.get(run.run_id)?.text ||
-        (status === 'error' ? 'Сбой выполнения. Откройте тред для подробностей.' : 'Ход завершён');
-    } else continue;
-    if (!stamp || (!threadId && stamp < since && status !== 'pending_question')) continue;
-    const keyFor = (kind, version) =>
-      createHash('sha256')
-        .update(JSON.stringify([cfg.T3_ENVIRONMENT, id, kind, version]))
-        .digest('hex');
-    const dedupe_key = keyFor(status, revision);
+
+    const pending = stmts.requests.all(id);
+    const hasNonInputPending = pending.some((r) => r.kind !== 'user_input');
+    const pendingQuestions = loadPendingUserInputs(stmts, id, run, pending);
+    const hasBlockingQuestion = pendingQuestions.some((q) => !q.messageMode);
+    const baseProject = cleanLine(row.project, 180);
+    const baseTitle = cleanLine(row.title, 256) || 'T3';
+    const baseBranch = cleanLine(t.branch, 256);
+    const url = buildUrl(cfg, id);
+
+    for (const pq of pendingQuestions) {
+      if (!pq.createdAt) continue;
+      const summaryText = summarizeInteraction(pq.interaction);
+      events.push({
+        thread: id,
+        sourceText: cleanSummary(summaryText, 6000),
+        dedupe_key: keyFor(cfg.T3_ENVIRONMENT, id, 'pending_question', pq.requestId),
+        project: baseProject,
+        title: baseTitle,
+        branch: baseBranch,
+        status: 'pending_question',
+        url,
+        summary: cleanSummary(summaryText) || 'Откройте тред',
+        created_at: pq.createdAt,
+        interaction: pq.interaction,
+      });
+    }
+
+    if (hasNonInputPending || hasBlockingQuestion) continue;
+    if (!['completed', 'failed'].includes(run.status)) continue;
+
+    const pr = t.pullRequests?.find(
+      (p) => p.snapshot?.state === 'open' && !p.snapshot.isDraft && p.snapshot.checksState === 'passing',
+    );
+    const status = run.status === 'failed' ? 'error' : pr ? 'pr_ready' : 'turn_completed';
+    let revision = run.run_id;
+    let stamp = run.completed_at;
+    if (status === 'pr_ready') {
+      revision += ':' + pr.number;
+      stamp = [pr.snapshot.updatedAt, pr.linkedAt, stamp].filter(Boolean).sort().at(-1);
+    }
+    if (!stamp || (!threadId && stamp < since)) continue;
+
+    const summary =
+      stmts.last.get(run.run_id)?.text ||
+      (status === 'error' ? 'Сбой выполнения. Откройте тред для подробностей.' : 'Ход завершён');
+    const dedupe_key = keyFor(cfg.T3_ENVIRONMENT, id, status, revision);
     // A merge changes a PR card into a completed turn. Only the same run may be settled.
     const mergedKeys =
       threadId && status === 'turn_completed'
         ? (t.pullRequests || [])
-            .filter((pr) => pr.snapshot?.state === 'merged')
-            .map((pr) => keyFor('pr_ready', run.run_id + ':' + pr.number))
+            .filter((p) => p.snapshot?.state === 'merged')
+            .map((p) => keyFor(cfg.T3_ENVIRONMENT, id, 'pr_ready', run.run_id + ':' + p.number))
         : [];
+    const review =
+      status === 'pr_ready' || status === 'turn_completed'
+        ? extractReview(t.pullRequests, status === 'pr_ready' ? pr : null)
+        : null;
     events.push({
       thread: id,
       ...(threadId ? { mergedKeys, settled: t.settledOverride === 'settled' } : {}),
       sourceText: cleanSummary(summary, 6000),
       dedupe_key,
-      project: clean(row.project, 180),
-      title: clean(row.title, 256) || 'T3',
-      branch: clean(t.branch, 256),
+      project: baseProject,
+      title: baseTitle,
+      branch: baseBranch,
       status,
-      url:
-        (cfg.T3_LINK_PREFIX || 't3-thread://v2/' + cfg.T3_ENVIRONMENT + '/') +
-        encodeURIComponent(id).replaceAll('%3A', ':'),
+      url,
       summary: cleanSummary(summary) || 'Откройте тред',
       created_at: stamp,
+      ...(review ? { review } : {}),
     });
   }
   return events.sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export function pendingKeys(db, cfg) {
+  const projects = projectAllowlist(cfg);
+  const threads = db
+    .prepare(
+      `SELECT t.thread_id,t.payload_json,p.title project
+ FROM ${prefix}threads t JOIN projection_projects p ON t.project_id=p.project_id
+ WHERE t.thread_id IN (SELECT thread_id FROM ${prefix}runtime_requests WHERE status='pending' AND kind='user_input')
+ AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL`,
+    )
+    .all();
+  const stmts = makeStatements(db);
+  const keys = new Set();
+  for (const row of threads) {
+    const t = parseJson(row.payload_json);
+    if (!t || !isThreadAllowed(row, t, projects)) continue;
+    const run = stmts.latest.get(row.thread_id);
+    if (!run) continue;
+    const pending = stmts.requests.all(row.thread_id);
+    for (const pq of loadPendingUserInputs(stmts, row.thread_id, run, pending)) {
+      if (!pq.createdAt) continue;
+      keys.add(keyFor(cfg.T3_ENVIRONMENT, row.thread_id, 'pending_question', pq.requestId));
+    }
+  }
+  return keys;
+}
+
+export function pendingQuestionContext(db, cfg, threadId, dedupeKey) {
+  const projects = projectAllowlist(cfg);
+  const row = db
+    .prepare(
+      `SELECT t.thread_id,t.payload_json,p.title project
+ FROM ${prefix}threads t JOIN projection_projects p ON t.project_id=p.project_id
+ WHERE t.thread_id=?
+ AND t.archived_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL`,
+    )
+    .get(threadId);
+  if (!row) return null;
+  const t = parseJson(row.payload_json);
+  if (!t || !isThreadAllowed(row, t, projects)) return null;
+  const stmts = makeStatements(db);
+  const run = stmts.latest.get(threadId);
+  if (!run) return null;
+  const pending = stmts.requests.all(threadId);
+  for (const pq of loadPendingUserInputs(stmts, threadId, run, pending)) {
+    const key = keyFor(cfg.T3_ENVIRONMENT, threadId, 'pending_question', pq.requestId);
+    if (key !== dedupeKey) continue;
+    return {
+      ...pq,
+      dedupe_key: key,
+      rawFingerprint: computeRawQuestionFingerprint({
+        requestId: pq.requestId,
+        runId: pq.runId,
+        responseMode: pq.messageMode ? 'message' : 'live',
+        questions: pq.rawQuestions,
+      }),
+    };
+  }
+  return null;
+}
+
+export function rawQuestionFingerprint(db, cfg, threadId, dedupeKey) {
+  return pendingQuestionContext(db, cfg, threadId, dedupeKey)?.rawFingerprint ?? null;
 }

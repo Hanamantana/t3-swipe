@@ -1,11 +1,13 @@
+import { openOutbox } from '../mcp/outbox.js';
+import { questionFingerprint } from './questions.js';
 import { endpoints, subtitle } from './summarize.js';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { openSource, snapshot } from './source.js';
-import { journal, deliver } from './delivery.js';
+import { openSource, snapshot, pendingQuestionContext } from './source.js';
+import { journal, deliver, recordFingerprint } from './delivery.js';
 import { makeCover } from './covers.js';
 
 export function api(cfg) {
@@ -29,23 +31,65 @@ export function api(cfg) {
   };
 }
 
-export async function upload(event, cfg, call, state, settings) {
-  const { thread, sourceText, ...card } = event;
-  if (state.prepare('SELECT 1 FROM sent WHERE key=?').get(event.dedupe_key)) return;
-  card.subtitle = await subtitle(event, settings, cfg);
-  const { body, type } = await makeCover(card, cfg);
+async function publish(card, media, cfg, call) {
+  const files = media.length ? media : [await makeCover(card, cfg)];
   const form = new FormData();
   form.set('event', JSON.stringify(card));
-  form.set('media', new Blob([body], { type }), 'cover');
+  for (const { body, type } of files) form.append('media', new Blob([body], { type }), 'cover');
   const { id } = await call('events', form);
-  state.prepare('INSERT OR IGNORE INTO sent VALUES(?,?,?)').run(card.dedupe_key, thread, id);
   return id;
 }
 
-export async function receive(call, state, db, cfg) {
+export async function upload(event, cfg, call, state, settings, db) {
+  const { thread, sourceText, ...card } = event;
+  const key = card.dedupe_key;
+  const known = state.prepare('SELECT card FROM sent WHERE key=?').get(key);
+  const question = card.interaction?.source === 'native';
+  if (known && (!question || state.prepare('SELECT 1 FROM question_fingerprints WHERE key=?').get(key)))
+    return;
+  let context;
+  if (question) {
+    context = pendingQuestionContext(db, cfg, thread, key);
+    if (!context || questionFingerprint(context.interaction) !== questionFingerprint(card.interaction))
+      return;
+  }
+  card.subtitle = await subtitle(event, settings, cfg);
+  const id = await publish(card, [], cfg, call);
+  state.prepare('INSERT OR IGNORE INTO sent VALUES(?,?,?)').run(key, thread, id);
+  if (question) recordFingerprint(state, key, card.interaction, context.rawFingerprint);
+  return id;
+}
+
+export async function publishOutbox(outbox, cfg, call) {
+  const projects = cfg.PROJECTS.split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+  let count = 0;
+  for (const { event, media } of outbox.pending(5, projects)) {
+    const id = await publish(event, media, cfg, call);
+    if (!outbox.markUploaded(event.dedupe_key, id)) throw Error('Outbox binding mismatch');
+    count++;
+  }
+  return count;
+}
+
+function resolveMcp(action, outbox) {
+  if (!outbox || !['answer', 'skip'].includes(action.kind)) return 'failed';
+  const result = action.kind === 'skip' ? { dismissed: true } : action.answer;
+  try {
+    if (!outbox.resolve(action.dedupe_key, action.event_id, result)) return 'failed';
+    return action.kind === 'skip' ? 'skipped' : 'delivered';
+  } catch (error) {
+    if (error.code?.startsWith('ERR_SQLITE')) throw error;
+    return 'failed';
+  }
+}
+
+export async function receive(call, state, db, cfg, outbox) {
   const { actions, settings } = await call('actions');
   for (const action of actions) {
-    const delivery = await deliver(action, state, db, cfg);
+    const delivery =
+      action.source === 'mcp' ? resolveMcp(action, outbox) : await deliver(action, state, db, cfg);
     await call('actions/' + encodeURIComponent(action.id) + '/ack', JSON.stringify({ delivery }));
     console.log('Decision:', delivery);
   }
@@ -63,22 +107,40 @@ async function run(cfg) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const db = openSource(cfg);
   const state = journal(join(dir, 'bridge.sqlite'));
+  const outbox = openOutbox(dir);
   const call = api(cfg);
+  let lastPending;
   console.log('Bridge ready, delivery:', cfg.DRY_RUN === 'false' ? 'live' : 'dry run');
   const initial = new Date(Date.now() - backfill).toISOString();
   let published = false;
   do {
     try {
-      const settings = await receive(call, state, db, cfg);
+      const settings = await receive(call, state, db, cfg, outbox);
       if (!published) {
         await call('providers', JSON.stringify(endpoints(cfg)));
         published = true;
       }
       const since = state.prepare('SELECT since FROM cursor WHERE id=1').get()?.since || initial;
       const next = new Date(Date.now() - 60000).toISOString();
+      const events = snapshot(db, cfg, since);
+      const pending = events.filter((e) => e.interaction?.source === 'native');
+      const sync = JSON.stringify({ keys: pending.map((e) => e.dedupe_key).sort() });
+      if (lastPending !== sync) {
+        await call('questions/sync', sync);
+        lastPending = sync;
+      }
       let count = 0;
-      for (const event of snapshot(db, cfg, since)) {
-        if (await upload(event, cfg, call, state, settings)) count++;
+      for (const event of pending) {
+        if (await upload(event, cfg, call, state, settings, db)) count++;
+      }
+      try {
+        count += await publishOutbox(outbox, cfg, call);
+      } catch (err) {
+        console.error('MCP upload failed', err.code || err.name);
+        if (process.argv.includes('--once')) process.exitCode = 1;
+      }
+      for (const event of events) {
+        if (!event.interaction && (await upload(event, cfg, call, state, settings, db))) count++;
       }
       state.prepare('INSERT OR REPLACE INTO cursor VALUES(1,?)').run(next);
       if (count) console.log('Uploaded cards:', count);

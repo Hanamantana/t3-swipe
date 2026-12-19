@@ -70,8 +70,11 @@ try {
   assert.equal(await page.locator('.thread-link').first().getAttribute('href'), card.url);
   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
   assert.equal(await page.locator('[data-control="primary"]').first().textContent(), 'Settle');
-  const buttonGap = () => page.locator('[data-control="primary"]').first()
-    .evaluate((button) => window.innerHeight - button.getBoundingClientRect().bottom);
+  const buttonGap = () =>
+    page
+      .locator('[data-control="primary"]')
+      .first()
+      .evaluate((button) => window.innerHeight - button.getBoundingClientRect().bottom);
   assert.equal(await buttonGap(), 10);
   await page.setViewportSize({ width: 440, height: 956 });
   // Chromium does not reproduce WebKit's initial short containing block.
@@ -81,7 +84,9 @@ try {
     root.style.setProperty('--safe-top', '62px');
     root.style.setProperty('--safe-bottom', '34px');
     const sheet = document.querySelector('link[rel="stylesheet"]').sheet;
-    const rule = [...sheet.cssRules].find((r) => r.media?.mediaText.includes('display-mode: standalone'));
+    const rule = [...sheet.cssRules].find((r) =>
+      r.media?.mediaText.includes('display-mode: standalone'),
+    );
     const query = rule.media.mediaText;
     const index = [...sheet.cssRules].indexOf(rule);
     sheet.insertRule('html { height: calc(100vh - var(--safe-top)); transform: translateZ(0); }', index);
@@ -222,50 +227,219 @@ try {
   // A keyboard focus ring on the scroller used to show as white seams between cards.
   await page.keyboard.press('Tab');
   await page.focus('#feed');
-  assert.equal(await page.locator('#feed').evaluate(el => getComputedStyle(el).outlineStyle), 'none');
-  const measuredCard = () => page.locator('.event-card').first().evaluate(root => {
-    const rect = selector => root.querySelector(selector)?.getBoundingClientRect();
-    const media = rect('.card-media-wrap');
-    const icon = rect('.delivery-mark svg');
-    return {
-      height: media.height,
-      title: rect('.card-title').top,
-      centered: !!icon && Math.abs(icon.y + icon.height / 2 - media.y - media.height / 2) < 1 &&
-        Math.abs(icon.x + icon.width / 2 - media.x - media.width / 2) < 1,
-      dimmed: getComputedStyle(root.querySelector('.card-gesture-layer'), '::after').content !== 'none',
-    };
-  });
-  const events = Array.from({length: 42}, (_,index)=>({...card,id:String(index),status:'turn_completed',
-    title:'Review mobile navigation', summary:'Swipe decisions are ready for review.', decision_kind:'approve'}));
-  await page.route('**/api/events', route=>route.fulfill({json:{events}}));
+  assert.equal(await page.locator('#feed').evaluate((el) => getComputedStyle(el).outlineStyle), 'none');
+  const measuredCard = () =>
+    page
+      .locator('.event-card')
+      .first()
+      .evaluate((root) => {
+        const rect = (selector) => root.querySelector(selector)?.getBoundingClientRect();
+        const media = rect('.card-media-wrap');
+        const icon = rect('.delivery-mark svg');
+        return {
+          height: media.height,
+          title: rect('.card-title').top,
+          centered:
+            !!icon &&
+            Math.abs(icon.y + icon.height / 2 - media.y - media.height / 2) < 1 &&
+            Math.abs(icon.x + icon.width / 2 - media.x - media.width / 2) < 1,
+          dimmed:
+            getComputedStyle(root.querySelector('.card-gesture-layer'), '::after').content !== 'none',
+        };
+      });
+  const events = Array.from({ length: 42 }, (_, index) => ({
+    ...card,
+    id: String(index),
+    status: 'turn_completed',
+    title: 'Review mobile navigation',
+    summary: 'Swipe decisions are ready for review.',
+    decision_kind: 'approve',
+  }));
+  await page.route('**/api/events', (route) => route.fulfill({ json: { events } }));
   const refresh = async () => {
     await page.click('#refresh-button');
     await page.waitForSelector('#refresh-button:not(.is-spinning)');
-    await page.evaluate(()=>document.querySelector('#toast-region').replaceChildren());
+    await page.evaluate(() => document.querySelector('#toast-region').replaceChildren());
   };
   await refresh();
   const original = await measuredCard();
   assert.equal(original.dimmed, false);
   for (const [delivery, icon] of Object.entries({
-    queued:'clock', delivered:'check', skipped:'close', dry_run:'trial', failed:'warning', uncertain:'unknown',
+    queued: 'clock',
+    delivered: 'check',
+    skipped: 'close',
+    dry_run: 'trial',
+    failed: 'warning',
+    uncertain: 'unknown',
   })) {
     events[0].delivery = delivery;
     await refresh();
     const badge = page.locator('.delivery-mark').first();
     assert.equal(await badge.getAttribute('data-icon'), icon);
-    assert.deepEqual(await measuredCard(),{...original, dimmed:true, centered:true});
+    assert.deepEqual(await measuredCard(), { ...original, dimmed: true, centered: true });
     if (delivery === 'delivered' && process.env.UI_MARK_SCREENSHOT) {
-      await page.screenshot({path:process.env.UI_MARK_SCREENSHOT});
+      await page.screenshot({ path: process.env.UI_MARK_SCREENSHOT });
     }
   }
-  assert.equal(await page.locator('.delivery-banner').count(),0);
+  assert.equal(await page.locator('.delivery-banner').count(), 0);
   await page.focus('#feed');
   for (const index of [12, 20, 32, 41, 0]) {
-    await page.locator('#feed').evaluate((feed, i) => feed.scrollTop = feed.clientHeight * i,index);
+    await page.locator('#feed').evaluate((feed, i) => (feed.scrollTop = feed.clientHeight * i), index);
     await at(index);
-    assert.equal(await page.locator('#feed').evaluate(el => getComputedStyle(el).outlineWidth),'0px');
+    assert.equal(await page.locator('#feed').evaluate((el) => getComputedStyle(el).outlineWidth), '0px');
   }
   console.log('42 cards, focus, status overlays and stable card geometry OK');
+
+  // Switch to a decision-only feed. Never issue an ordinary comment or settle
+  // when the user picks a structured answer.
+  const question = {
+    id: '0',
+    header: 'Navigation',
+    question: 'Which navigation should we ship?',
+    options: [
+      { label: 'Bottom tabs', description: 'Quick thumb access' },
+      { label: 'Sidebar', description: 'Room for more destinations' },
+    ],
+    multiSelect: false,
+    required: true,
+    allowCustomAnswer: true,
+  };
+  const decision = (id, type, questions, source = 'native') => ({
+    ...card,
+    title: 'Choose a layout',
+    summary: 'Pick a version.',
+    id,
+    status: 'pending_question',
+    media_urls: ['/api/media/demo'],
+    interaction: { type, source, questions },
+  });
+  const binary = decision('binary', 'decision', [question]);
+  const multi = decision('multi', 'choice', [
+    { ...question, multiSelect: true },
+    { ...question, id: '1', options: [], question: 'Why?' },
+  ]);
+  const compare = decision(
+    'compare',
+    'compare',
+    [{ ...question, options: question.options.map((o, mediaIndex) => ({ ...o, mediaIndex })) }],
+    'mcp',
+  );
+  compare.media_urls = ['/api/media/left', '/api/media/right'];
+  compare.interaction.gallery = [0, 1];
+  const review = decision(
+    'review',
+    'review',
+    [
+      {
+        ...question,
+        question: 'Approve the design?',
+        options: [{ label: 'Approve' }, { label: 'Request changes' }],
+      },
+    ],
+    'mcp',
+  );
+  review.media_urls = compare.media_urls;
+  review.interaction.gallery = [0, 1];
+  const info = {
+    ...card,
+    id: 'info',
+    title: 'Deploy finished',
+    status: 'turn_completed',
+    interaction: { source: 'mcp', type: 'info', questions: [] },
+  };
+  const pr = {
+    ...card,
+    id: 'pr',
+    title: 'Navigation',
+    status: 'pr_ready',
+    review: {
+      state: 'open',
+      number: 42,
+      changedFiles: 7,
+      checks: 'passing',
+      additions: 40,
+      deletions: 2,
+    },
+  };
+  const batch = [binary, multi, compare, review, pr, info];
+  await page.route('**/api/events', (route) => route.fulfill({ json: { events: batch } }));
+  await page.route(/\/api\/media\/(left|right)$/, async (route) => {
+    assert.equal(route.request().headers().authorization, 'Bearer ' + passcode);
+    const icon = route.request().url().endsWith('left') ? 'icon-192.png' : 'icon-maskable-512.png';
+    await route.fulfill({
+      contentType: 'image/png',
+      body: await readFile('worker/public/icons/' + icon),
+    });
+  });
+  const sent = [];
+  await page.route('**/api/actions', (route) => {
+    const data = route.request().postDataJSON();
+    sent.push(data);
+    batch.find((e) => e.id === data.event_id).delivery = 'queued';
+    return route.fulfill({ status: 201, json: { delivery: 'queued' } });
+  });
+  const byId = (id) => page.locator('[data-event-id="' + id + '"]');
+  const shot = async (name) => {
+    if (process.env.UI_SAMPLE_DIR)
+      await page.screenshot({ path: process.env.UI_SAMPLE_DIR + '/' + name + '.png' });
+  };
+  await refresh();
+  await page.click('#mode-decisions');
+  assert.equal(await page.locator('.event-card').count(), 4);
+  assert.equal(await page.textContent('#mode-count'), '4');
+  await byId('binary').locator('.card-media.is-loaded').waitFor();
+  await shot('binary');
+  const flick = async (x, step) => {
+    const point = (type, px) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: px ? [{ x: px, y: 185 }] : [] });
+    await point('touchStart', x);
+    for (let i = 1; i <= 6; i++) await point('touchMove', x + step * i);
+    await point('touchEnd');
+  };
+  await flick(310, -36);
+  await byId('binary').waitFor({ state: 'detached' });
+  assert.equal(sent[0].kind, 'answer');
+  assert.deepEqual(sent[0].answer.answers, [{ indices: [0], custom: '' }]);
+  await byId('multi').locator('[data-control="primary"]').click();
+  const dialog = page.locator('.decision-dialog[open]');
+  await dialog.waitFor();
+  await dialog.locator('input[type="checkbox"]').first().check();
+  await dialog.locator('input[type="checkbox"]').last().check();
+  await dialog.locator('.decision-custom-input').last().fill('Both formats.');
+  await shot('multi');
+  await dialog.locator('button[type="submit"]').click();
+  await byId('multi').waitFor({ state: 'detached' });
+  assert.deepEqual(sent[1].answer, {
+    answers: [
+      { indices: [0, 1], custom: '' },
+      { indices: [], custom: 'Both formats.' },
+    ],
+    comment: '',
+  });
+  await byId('compare').locator('.decision-img.is-loaded').first().waitFor();
+  await shot('compare');
+  await byId('compare').locator('.decision-compare-image-btn').first().click();
+  await page.waitForSelector('.decision-lightbox[open]');
+  await page.keyboard.press('Escape');
+  await byId('compare').locator('[data-control="primary"]').click();
+  await byId('compare').waitFor({ state: 'detached' });
+  assert.deepEqual(sent[2].answer.answers[0].indices, [1]);
+  await byId('review').locator('[data-control="comment"]').click();
+  await dialog.locator('input[value="1"]').check();
+  await dialog.locator('.decision-comment-input').fill('Please increase contrast');
+  await dialog.locator('button[type="submit"]').click();
+  await byId('review').waitFor({ state: 'detached' });
+  assert.deepEqual(sent[3].answer.answers[0].indices, [1]);
+  assert.equal(sent[3].answer.comment, 'Please increase contrast');
+  await page.click('#mode-all');
+  assert.match(await page.textContent('.review-line'), /PR #42.*7 files/);
+  await byId('info').locator('[data-control="primary"]').click();
+  await byId('info').locator('.delivery-mark').waitFor();
+  assert.deepEqual(
+    sent.map((a) => a.kind),
+    ['answer', 'answer', 'answer', 'answer', 'skip'],
+  );
+  console.log('Binary, multi, custom, comparison, zoom, review notes, notification and PR OK');
 } finally {
   await b.close();
 }

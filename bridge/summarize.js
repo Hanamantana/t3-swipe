@@ -38,7 +38,7 @@ function shorten(text, limit) {
 }
 
 export async function subtitle(event, prefs, cfg) {
-  if (!prefs?.enabled || event.status === 'pending_question') return null;
+  if (!prefs?.enabled || event.interaction || event.status === 'pending_question') return null;
   const { url, model, limit } = prefs;
   const index = endpoints(cfg).urls.indexOf(url);
   if (index < 0 || !model || !Number.isInteger(limit) || limit < 40 || limit > 700) return null;

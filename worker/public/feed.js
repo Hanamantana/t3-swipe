@@ -1,3 +1,4 @@
+import { mountDecision } from './decisions.js';
 import { localize, language, t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
 
@@ -41,6 +42,7 @@ const state = {
   initialLoadDone: false,
   hiddenCompletedIds: new Set(),
   deferred: new Map(),
+  decisionsOnly: false,
   sessionDecisions: new Map(), // eventId -> { delivery, kind, text, at }
   inFlightIds: new Set(),
   activeCommentEventId: null,
@@ -52,6 +54,10 @@ const state = {
 
 const dom = {
   topbar: document.getElementById('topbar'),
+  modes: document.getElementById('feed-modes'),
+  allMode: document.getElementById('mode-all'),
+  decisionMode: document.getElementById('mode-decisions'),
+  pendingCount: document.getElementById('mode-count'),
   filterToggle: document.getElementById('filter-toggle'),
   filterCount: document.getElementById('filter-count'),
   positionCounter: document.getElementById('position-counter'),
@@ -253,6 +259,8 @@ function createIcon(name, size = 20) {
     svg.append(createSvgElement('path', {d:'M7 8a5 5 0 1 1 8 4c-2 1.5-3 2-3 4M12 20h.01'}));
   } else if (name === 'warning') {
     svg.append(createSvgElement('path', {d:'M12 5v9M12 19h.01'}));
+  } else if (name === 'left' || name === 'right') {
+    svg.append(createSvgElement('path', {d:name==='left'?'M20 12H4m7-7-7 7 7 7':'M4 12h16m-7-7 7 7-7 7'}));
   } else if (name === 'edit') {
     svg.append(createSvgElement('path', {d:'M4 20h4L20 8l-4-4L4 16zM13 7l4 4'}));
   } else if (name === 'comment') {
@@ -418,7 +426,7 @@ async function apiGetEvents() {
   return data.events;
 }
 
-async function apiPostAction({ eventId, kind, text }) {
+async function apiPostAction({ eventId, kind, text, answer }) {
   const body = {
     event_id: eventId,
     kind,
@@ -426,6 +434,8 @@ async function apiPostAction({ eventId, kind, text }) {
   };
   if (kind === 'comment') {
     body.text = text;
+  } else if (kind === 'answer') {
+    body.answer=answer;
   }
 
   const response = await fetch('/api/actions', {
@@ -485,6 +495,9 @@ function normalizeEvent(raw) {
     created_at: typeof raw?.created_at === 'string' ? raw.created_at : '',
     subtitle: typeof raw?.subtitle === 'string' ? raw.subtitle : '',
     decisionKind: raw?.decision_kind,
+    interaction: raw?.interaction || null,
+    review: raw?.review || null,
+    media_urls: Array.isArray(raw?.media_urls) ? raw.media_urls.map(safeRelativeMediaUrl) : [],
     media_url: safeRelativeMediaUrl(raw?.media_url),
     delivery,
   };
@@ -521,8 +534,20 @@ function getHiddenCompletedCount() {
   return count;
 }
 
+function needsDecision(event) {
+  return event.status === 'pending_question' && !getEffectiveDelivery(event);
+}
+
+function binaryOptions(event) {
+  const data = event.interaction;
+  if (!data || !['decision', 'compare'].includes(data.type)) return null;
+  const [q] = data.questions;
+  return data.questions.length === 1 && !q.multiSelect && q.options.length===2 ? q.options : null;
+}
+
 function getVisibleEvents(filters = state.filters) {
   const visible = state.events.filter((event) => {
+    if (state.decisionsOnly && !needsDecision(event)) return false;
     if (!filters.showCompleted && state.hiddenCompletedIds.has(event.id)) {
       return false;
     }
@@ -570,10 +595,14 @@ function showScreen(mode) {
   dom.errorScreen.hidden = mode !== 'error';
   dom.feed.hidden = mode !== 'feed';
   dom.topbar.hidden = mode === 'auth';
+  dom.modes.hidden = !['empty','feed'].includes(mode) || (!state.decisionsOnly && !state.events.some(e=>e.interaction && needsDecision(e)));
   dom.signoutRow.hidden = !getStoredToken();
 }
 
 function updateTopbar(visibleEvents) {
+  dom.pendingCount.textContent=state.events.filter(needsDecision).length;
+  dom.allMode.setAttribute('aria-pressed',String(!state.decisionsOnly));
+  dom.decisionMode.setAttribute('aria-pressed',String(state.decisionsOnly));
   const count = activeFilterCount();
   dom.filterCount.hidden = count === 0;
   dom.filterCount.textContent = String(count);
@@ -593,7 +622,13 @@ function updateEmptyState() {
   const hasFilters = state.filters.project !== 'all' || state.filters.status !== 'all';
   const hiddenCount = getHiddenCompletedCount();
 
-  if (hasFilters) {
+  if (state.decisionsOnly && !hasFilters) {
+    dom.emptyTitle.textContent = t('caughtUp');
+    dom.emptyCopy.textContent = t('noPending');
+    dom.emptyPrimary.textContent = t('allEvents');
+    dom.emptyPrimary.dataset.action = 'reset';
+    dom.emptySecondary.hidden = true;
+  } else if (hasFilters) {
     dom.emptyTitle.textContent = t('noMatches');
     dom.emptyCopy.textContent = t('clearToSee');
     dom.emptyPrimary.textContent = t('resetFilters');
@@ -659,6 +694,22 @@ function updateDeliveryMark(ref, event, delivery) {
   ref.deliveryMark = mark;
 }
 
+function reviewLine(review) {
+  const el=document.createElement('div');
+  el.className='review-line';
+  const labels=language==='ru' ? {open:'открыт',merged:'влит',closed:'закрыт',passing:'прошли',pending:'идут',failing:'ошибка',approved:'одобрено',changes_requested:'нужны правки',review_required:'нужно ревью'} : {};
+  const label = x=>labels[String(x).toLowerCase()] || String(x).replaceAll('_',' ').toLowerCase();
+  const parts=[];
+  if (review.number) parts.push(`PR #${review.number} ${review.state ? label(review.state) : ''}`);
+  if (review.checks) parts.push('CI '+label(review.checks));
+  if (review.changedFiles!=null) parts.push(language==='ru' ? `${review.changedFiles} ${pluralRu(review.changedFiles,'файл','файла','файлов')}` : `${review.changedFiles} file${review.changedFiles===1?'':'s'}`);
+  if (review.additions!=null && review.deletions!=null) parts.push(`+${review.additions} −${review.deletions}`);
+  if (review.reviewDecision) parts.push(label(review.reviewDecision));
+  if (review.unresolvedComments!=null) parts.push(`${t('unresolved')} ${review.unresolvedComments}`);
+  el.textContent=parts.join(' · ');
+  return el;
+}
+
 function updateCardContent(ref, event) {
   const statusMeta = STATUS_META[event.status];
   const delivery = getEffectiveDelivery(event);
@@ -668,7 +719,8 @@ function updateCardContent(ref, event) {
 
   ref.root.dataset.status = event.status;
   ref.statusBadge.dataset.status = event.status;
-  ref.statusLabel.textContent = statusMeta.label;
+  const info=event.interaction?.type==='info';
+  ref.statusLabel.textContent = info ? t('notification') : event.interaction?.type==='review' ? t('review') : statusMeta.label;
   ref.projectEl.textContent = event.project;
 
   if (event.branch) {
@@ -680,7 +732,7 @@ function updateCardContent(ref, event) {
   }
 
   ref.titleEl.textContent = event.title;
-  ref.summaryEl.hidden = !event.summary;
+  ref.summaryEl.hidden = !event.summary || event.interaction?.source==='native';
   const preview = event.subtitle || event.summary;
   if (ref.summaryText !== preview) {
     ref.summaryText = preview;
@@ -707,7 +759,7 @@ function updateCardContent(ref, event) {
   updateDeliveryMark(ref, event, delivery);
 
   // Refresh media only if URL changed
-  if (ref.currentMediaUrl !== event.media_url) {
+  if (ref.currentMediaUrl !== event.media_url && !event.interaction?.gallery?.length) {
     ref.currentMediaUrl = event.media_url;
     if (ref.mediaEl) {
       ref.mediaEl.remove();
@@ -766,8 +818,29 @@ function updateCardContent(ref, event) {
     : ref.approveCueLabel.textContent;
 
   ref.primaryBtn.title = ref.primaryLabel.textContent;
+  if (info) {
+    ref.commentBtn.hidden=true;
+    ref.skipBtn.hidden=true;
+    if (!isLocked) ref.primaryLabel.textContent = ref.primaryBtn.title = t('dismiss');
+    ref.approveCueLabel.textContent=t('dismiss');
+    ref.skipCueLabel.textContent=t('dismiss');
+  }
+  const choices=binaryOptions(event);
+  if (choices) {
+    ref.approveCueLabel.textContent=choices[1].label;
+    ref.skipCueLabel.textContent=choices[0].label;
+    ref.skipBtn.title=choices[0].label;
+    ref.skipBtn.setAttribute('aria-label', choices[0].label);
+    if (!isLocked) ref.primaryLabel.textContent=ref.primaryBtn.title=choices[1].label;
+  } else if(event.interaction && isQuestion) {
+    ref.skipBtn.title=t('later');
+    ref.skipBtn.setAttribute('aria-label',t('later'));
+    ref.skipCueLabel.textContent=t('later');
+    ref.skipBtn.hidden=true;
+  }
+  if (ref.decision && !state.inFlightIds.has(event.id)) ref.decision.setLocked(isLocked);
   ref.laterBtn.disabled = isLocked;
-  const nextIcon = isQuestion ? 'reply' : isError ? 'comment' : 'check';
+  const nextIcon = choices ? 'right' : isQuestion ? 'reply' : isError ? 'comment' : 'check';
   if (ref.primaryIconName !== nextIcon) {
     const newIcon = createIcon(nextIcon, 19);
     ref.primaryIcon.replaceWith(newIcon);
@@ -805,6 +878,7 @@ function statusIcon(status) {
 }
 
 function buildCardElement(event) {
+  const choices=binaryOptions(event);
   const root = document.createElement('article');
   root.className = 'event-card';
   root.dataset.eventId = event.id;
@@ -818,13 +892,13 @@ function buildCardElement(event) {
 
   const approveCue = document.createElement('div');
   approveCue.className = 'swipe-cue swipe-cue--approve';
-  approveCue.append(createIcon(event.status === 'pending_question' ? 'reply' : event.status === 'error' ? 'comment' : 'check', 30));
+  approveCue.append(createIcon(choices ? 'right' : event.status === 'pending_question' ? 'reply' : event.status === 'error' ? 'comment' : 'check', 30));
   const approveCueLabel = document.createElement('span');
   approveCue.append(approveCueLabel);
 
   const skipCue = document.createElement('div');
   skipCue.className = 'swipe-cue swipe-cue--skip';
-  skipCue.append(createIcon('close', 30));
+  skipCue.append(createIcon(choices ? 'left' : event.interaction?.type==='info' ? 'check' : event.interaction ? 'clock' : 'close',30));
   const skipCueLabel = document.createElement('span');
   skipCueLabel.textContent = t('skip');
   skipCue.append(skipCueLabel);
@@ -911,7 +985,7 @@ function buildCardElement(event) {
   skipBtn.dataset.control = 'skip';
   skipBtn.setAttribute('aria-label', t('skip'));
   skipBtn.title = t('skip');
-  skipBtn.append(createIcon('close', 22));
+  skipBtn.append(createIcon(choices ? 'left' : 'close',22));
 
   const primaryBtn = document.createElement('button');
   primaryBtn.type = 'button';
@@ -940,7 +1014,10 @@ function buildCardElement(event) {
 
   actionDock.append(skipBtn, laterBtn, commentBtn, primaryBtn);
 
-  contentEl.append(titleEl, summaryEl, metaRow, linkRow);
+  contentEl.append(titleEl, summaryEl);
+  if (event.review) contentEl.append(reviewLine(event.review));
+  contentEl.append(metaRow,linkRow);
+  if (event.interaction && !event.url && !event.summary) linkRow.hidden=true;
   gestureLayer.append(contentEl);
   root.append(gestureLayer, actionDock);
 
@@ -961,6 +1038,7 @@ function buildCardElement(event) {
     linkEl,
     timeEl,
     approveCueLabel,
+    skipCueLabel,
     deliveryMark: null,
     laterBtn,
     skipBtn,
@@ -979,11 +1057,7 @@ function buildCardElement(event) {
   primaryBtn.addEventListener('click', () => {
     const current = getEventById(event.id);
     if (!current) return;
-    if (current.status === 'pending_question') {
-      openCommentSheet(current, { requireAnswer: true });
-    } else {
-      handleAction(current, 'approve', null, { animateDirection: 'right' });
-    }
+    handleAction(current, 'approve', null, { animateDirection: 'right' });
   });
 
   commentBtn.addEventListener('click', () => {
@@ -991,6 +1065,15 @@ function buildCardElement(event) {
     if (current) openCommentSheet(current, { requireAnswer: current.status === 'pending_question' });
   });
 
+  if (event.interaction && event.interaction.type !== 'info') {
+    ref.decision=mountDecision(ref,event,{
+      authHeaders:buildAuthHeaders,
+      onAnswer:answer=>{
+        const current=getEventById(event.id);
+        return current ? handleAction(current,'answer',null,{answer}) : false;
+      },
+    });
+  }
   attachHorizontalGesture(ref, event.id);
   updateCardContent(ref, event);
   return ref;
@@ -1097,9 +1180,9 @@ function attachHorizontalGesture(ref, eventId) {
     if (finalDx < 0) {
       resetVisual(false);
       handleAction(event, 'skip', null, { animateDirection: 'left' });
-    } else if (event.status === 'pending_question') {
+    } else if (event.interaction || event.status === 'pending_question') {
       resetVisual(true);
-      openCommentSheet(event, { requireAnswer: true });
+      handleAction(event,'approve',null,{animateDirection:'right'});
     } else {
       resetVisual(false);
       handleAction(event, 'approve', null, { animateDirection: 'right' });
@@ -1193,6 +1276,14 @@ function reconcileFeed({ preservePosition = true } = {}) {
     return;
   }
 
+  const visibleIds = new Set(visible.map(e=>e.id));
+  for (const [id, ref] of state.cardRefs) {
+    if (visibleIds.has(id)) continue;
+    ref.decision?.destroy();
+    summaryObserver.unobserve(ref.summaryEl);
+    ref.root.remove();
+    state.cardRefs.delete(id);
+  }
   if (visible.length === 0) {
     updateEmptyState();
     updateTopbar(visible);
@@ -1201,17 +1292,6 @@ function reconcileFeed({ preservePosition = true } = {}) {
   }
 
   showScreen('feed');
-
-  const visibleIds = new Set(visible.map((e) => e.id));
-
-  // Remove stale card nodes
-  for (const [id, ref] of state.cardRefs.entries()) {
-    if (!visibleIds.has(id)) {
-      summaryObserver.unobserve(ref.summaryEl);
-      ref.root.remove();
-      state.cardRefs.delete(id);
-    }
-  }
 
   // Upsert & order cards in place without wiping existing DOM
   let cursor = dom.feed.firstElementChild;
@@ -1261,6 +1341,10 @@ function scrollToCardIndex(index) {
 
 function advanceAfterCompleted(eventId) {
   const visible = getVisibleEvents();
+  if (state.decisionsOnly && !visible.some(e=>e.id===eventId)) {
+    reconcileFeed();
+    return;
+  }
   const idx = visible.findIndex((e) => e.id === eventId);
   if (idx >= 0 && idx < visible.length - 1 && state.activeEventId === eventId) {
     scrollToCardIndex(idx + 1);
@@ -1269,7 +1353,7 @@ function advanceAfterCompleted(eventId) {
 
 /* ---------- Actions ---------- */
 
-async function handleAction(event, kind, text, { animateDirection = null } = {}) {
+async function handleAction(event, kind, text, { animateDirection = null, answer } = {}) {
   const existingDelivery = getEffectiveDelivery(event);
   if (state.inFlightIds.has(event.id)) return false;
   if (existingDelivery && LOCKED_DELIVERIES.has(existingDelivery)) {
@@ -1277,6 +1361,15 @@ async function handleAction(event, kind, text, { animateDirection = null } = {})
     return false;
   }
 
+  if (event.interaction?.type==='info') kind='skip';
+  else if(event.interaction && kind!=='answer') {
+    const controller=state.cardRefs.get(event.id)?.decision;
+    if (!controller) return false;
+    if (binaryOptions(event)) return controller.choose(kind==='skip'?0:1);
+    if (kind==='skip') deferCard(event.id);
+    else controller.open();
+    return false;
+  }
   if (kind === 'approve' && event.status === 'error') {
     openCommentSheet(event);
     return false;
@@ -1305,6 +1398,7 @@ async function handleAction(event, kind, text, { animateDirection = null } = {})
       eventId: event.id,
       kind,
       text: trimmedText,
+      answer,
     });
 
     const delivery =
@@ -1489,6 +1583,7 @@ function updateFilterCounts() {
 }
 
 function resetFilters() {
+  state.decisionsOnly=false;
   state.filters = defaultFilters();
   reconcileFeed({ preservePosition: false });
 }
@@ -1521,6 +1616,10 @@ function updateCommentSubmitState() {
 }
 
 function openCommentSheet(event, { requireAnswer = false } = {}) {
+  if (event.interaction) {
+    state.cardRefs.get(event.id)?.decision?.open();
+    return;
+  }
   state.activeCommentEventId = event.id;
   dom.commentDialogTitle.textContent = requireAnswer ? t('answerQuestion') : t('comment');
   if (requireAnswer) renderMarkdown(dom.commentTarget, event.summary);
@@ -1575,6 +1674,13 @@ function wireDialogBackdropDismiss(dialog) {
 /* ---------- Events wiring ---------- */
 
 function wireEvents() {
+  for (const mode of [dom.allMode,dom.decisionMode]) {
+    mode.addEventListener('click',()=>{
+      state.decisionsOnly=mode===dom.decisionMode;
+      state.filters=defaultFilters();
+      reconcileFeed({preservePosition:false});
+    });
+  }
   // Native scrollsnapchange sync
   if ('onscrollsnapchange' in HTMLElement.prototype) {
     dom.feed.addEventListener('scrollsnapchange', (e) => {
@@ -1807,11 +1913,7 @@ function wireReplies() {
       scrollToCardIndex(idx - 1);
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      if (current.status === 'pending_question') {
-        openCommentSheet(current, { requireAnswer: true });
-      } else {
-        handleAction(current, 'approve', null, { animateDirection: 'right' });
-      }
+      handleAction(current, 'approve', null, { animateDirection: 'right' });
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
       handleAction(current, 'skip', null, { animateDirection: 'left' });

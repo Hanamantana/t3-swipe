@@ -1,0 +1,6 @@
+ALTER TABLE events ADD COLUMN interaction TEXT;
+ALTER TABLE events ADD COLUMN review TEXT;
+ALTER TABLE events ADD COLUMN media_count INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE events ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE actions ADD COLUMN answer TEXT;
+CREATE INDEX events_active ON events(retired,created_at DESC);

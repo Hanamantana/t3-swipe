@@ -19,6 +19,7 @@
     <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="stylesheet" href="/feed.css" />
+    <link rel="stylesheet" href="/decisions.css" />
     <script type="module" src="/feed.js"></script>
   </head>
   <body>
@@ -47,6 +48,10 @@
           </button>
         </header>
 
+        <nav id="feed-modes" hidden>
+          <button type="button" id="mode-decisions" aria-pressed="false"><span data-i18n="decisions">Needs a decision</span> <span id="mode-count"></span></button>
+          <button type="button" id="mode-all" aria-pressed="true" data-i18n="allEvents">All events</button>
+        </nav>
         <main class="feed" id="feed" tabindex="0" aria-label="Event feed" data-i18n-aria-label="feed"></main>
 
         <section class="state-screen" id="loading-screen" aria-label="Loading" data-i18n-aria-label="loading">

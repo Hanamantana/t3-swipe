@@ -14,3 +14,4 @@ coverage/
 
 .cli-test-*/
 .settle-test-*/
+.mcp-test-*/
