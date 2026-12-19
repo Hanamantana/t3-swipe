@@ -1,7 +1,9 @@
 import { webLink } from '../worker/public/thread-links.js';
 import { openOutbox } from '../mcp/outbox.js';
 import { questionFingerprint } from './questions.js';
-import { endpoints, subtitle } from './summarize.js';
+import { endpoints } from './summarize.js';
+import { priorityProviders } from './priority.js';
+import { enrich } from './enrich.js';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
@@ -45,6 +47,16 @@ export async function upload(event, cfg, call, state, settings, db) {
   const { thread, sourceText, ...card } = event;
   const key = card.dedupe_key;
   const known = state.prepare('SELECT card FROM sent WHERE key=?').get(key);
+  if (known && card.review) {
+    const review = JSON.stringify(card.review);
+    if (state.prepare('SELECT review FROM review_cache WHERE key=?').get(key)?.review !== review) {
+      await call(
+        'review',
+        JSON.stringify({ id: known.card, key, review: card.review, created_at: card.created_at }),
+      );
+      state.prepare('INSERT OR REPLACE INTO review_cache VALUES(?,?)').run(key, review);
+    }
+  }
   const question = card.interaction?.source === 'native';
   if (known && (!question || state.prepare('SELECT 1 FROM question_fingerprints WHERE key=?').get(key)))
     return;
@@ -54,9 +66,13 @@ export async function upload(event, cfg, call, state, settings, db) {
     if (!context || questionFingerprint(context.interaction) !== questionFingerprint(card.interaction))
       return;
   }
-  card.subtitle = await subtitle(event, settings, cfg);
+
   const id = await publish(card, [], cfg, call);
   state.prepare('INSERT OR IGNORE INTO sent VALUES(?,?,?)').run(key, thread, id);
+  if (card.review)
+    state
+      .prepare('INSERT OR REPLACE INTO review_cache VALUES(?,?)')
+      .run(key, JSON.stringify(card.review));
   if (question) recordFingerprint(state, key, card.interaction, context.rawFingerprint);
   return id;
 }
@@ -115,11 +131,19 @@ async function run(cfg) {
   console.log('Bridge ready, delivery:', cfg.DRY_RUN === 'false' ? 'live' : 'dry run');
   const initial = new Date(Date.now() - backfill).toISOString();
   let published = false;
+  let enrichment;
   do {
     try {
       const settings = await receive(call, state, db, cfg, outbox);
       if (!published) {
-        await call('providers', JSON.stringify(endpoints(cfg)));
+        await call(
+          'providers',
+          JSON.stringify({
+            ...endpoints(cfg),
+            priorityProviders: priorityProviders(cfg),
+            priorityDefault: cfg.PRIORITY_ENABLED === 'true',
+          }),
+        );
         published = true;
       }
       const since = state.prepare('SELECT since FROM cursor WHERE id=1').get()?.since || initial;
@@ -146,13 +170,30 @@ async function run(cfg) {
       }
       state.prepare('INSERT OR REPLACE INTO cursor VALUES(1,?)').run(next);
       if (count) console.log('Uploaded cards:', count);
+      // The next action poll must not wait for a model or a provider retry.
+      if (
+        !enrichment &&
+        (settings?.priority?.enabled || settings?.enabled || process.argv.includes('--once'))
+      ) {
+        enrichment = enrich(call, cfg, events)
+          .catch((err) => {
+            console.warn('Feed processing failed', err.code || err.name);
+            if (process.argv.includes('--once')) process.exitCode = 1;
+          })
+          .finally(() => {
+            enrichment = undefined;
+          });
+      }
     } catch (err) {
       console.error(
         /^Worker HTTP \d+$/.test(err.message) ? err.message : 'Sync failed: ' + (err.code || err.name),
       );
       if (process.argv.includes('--once')) process.exitCode = 1;
     }
-    if (process.argv.includes('--once')) break;
+    if (process.argv.includes('--once')) {
+      await enrichment;
+      break;
+    }
     await delay(interval);
   } while (true);
 }

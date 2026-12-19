@@ -21,7 +21,7 @@ Use `↑` and `↓` to browse, `→` to settle or reply, `←` to skip, `C` to c
 
 ## Decisions and Swipe MCP
 
-**Needs a decision** appears when there are open questions. **All events** shows unanswered questions first, followed by errors (including failed or unconfirmed deliveries), then completed turns, ready PRs and updates. Queued and reviewed cards come last. Each group is newest first. The clock moves a card to the end for this session without answering it.
+**Needs a decision** appears when there are open questions. By default **All events** shows unanswered questions first, then errors, followed by completed turns, PRs and updates. Each group is newest first. Queued and reviewed cards come last. The clock postpones a card until reload.
 
 - For binary questions, swipe toward the labeled option or tap it to submit immediately. Use the pencil to see the full question and write a custom answer when supported.
 - Lists, multi-select and grouped questions use a form. Swipe left to defer these cards. Plain text in an assistant message is never interpreted as a structured request.
@@ -175,7 +175,21 @@ To enable optional AI summaries via an OpenAI-compatible endpoint, configure the
 - `SUMMARY_MODEL`: suggested model name.
 - `SUMMARY_API_KEY`: API key for the first URL. Additional URLs use `SUMMARY_API_KEY_2`, `SUMMARY_API_KEY_3`, and so on in the same order.
 
-Restart the bridge after changing these variables. It publishes only the approved URL list and suggested model to D1; API keys remain local. In the app's **Settings**, enable AI summaries, choose an approved URL, model, and character limit (`40`–`700`, default `180`). AI summaries are off by default, apply to new replies on subsequent polls, send up to 6,000 characters of cleaned text to `POST <url>/chat/completions`, and leave `pending_question` text unchanged. On API error or timeout, the bridge falls back to local truncation.
+Restart the bridge after changing these variables. In Settings, choose a provider, model and character limit (40–700, default 180) and optionally add instructions. **Smart Summary** highlights the outcome, changes since up to three previous updates, blockers and the owner's next step. The bridge sends up to 6,000 characters of cleaned context and instructions, including available PR metadata. Questions and MCP cards keep their original wording. A timeout or unavailable model triggers a local excerpt and a retry after 30 minutes.
+
+### Smart Grouping
+
+The latest ordinary update for each exact thread URL stays in the feed. Open **History** to read older events. Open questions, MCP cards, queued decisions and failed or unconfirmed deliveries remain separate. Toggle grouping off to restore the full list. Grouping is on by default and requires no model.
+
+### Smart Priority
+
+1. Set `DECISIONS_API_KEY` on the bridge. Defaults are `DECISIONS_API_URL=https://generativelanguage.googleapis.com/v1beta` and `DECISIONS_MODEL=gemini-decision-2`.
+2. Optionally configure a separate OpenAI-compatible provider with `PRIORITY_API_URL`, `PRIORITY_API_KEY` and `PRIORITY_MODEL`. Switching providers requires a deliberate selection.
+3. Restart the bridge. Under **Settings → Smart priority**, select an endpoint and model, then enter your criteria. `PRIORITY_ENABLED=true` sets the initial preference before the first saved choice. All keys stay on the bridge.
+
+Google grades urgency, production impact, blocked work, risk and completeness. Cards display a ranking score from 0 to 100 and a short reason. Scores are relative priorities, not probabilities. Questions start at 50 plus half their model score, and errors have a floor of 35. Questions gain one point every three hours up to 20, errors every six hours up to 10. Projects can gain or lose up to 20 points. Status and recency break ties. Queued and completed decisions remain at the end. A score never triggers an action.
+
+Both AI features default to off for new installations. Enabling one processes eligible feed cards in the background, including existing cards. Scoring sends cleaned excerpts of titles, reports and questions, status and available PR metadata to the selected provider. Data can still be sensitive and calls may incur charges. D1 caches results. Changes to the rubric, model or PR state trigger a fresh evaluation. Project boosts and aging apply without new model requests. Errors or low confidence use a status-based score. Disabling smart priority restores the original status ordering.
 
 To upgrade an existing deployment: `npm ci`, `npm run migrate`, `npm run deploy`, then restart the bridge.
 
@@ -193,8 +207,11 @@ The built-in SVG generator picks deterministic palettes and terrain contours fro
 | `POST /api/bridge/providers` | Publishes allowed summary base URLs (up to 16) and suggested model |
 | `GET /api/bridge/actions` | Returns up to 30 queued decisions and current summary settings |
 | `POST /api/bridge/actions/:id/ack` | JSON `{ "delivery": ... }`. Repeating the same result is idempotent |
+| `GET /api/events/:id/history` | Earlier updates for a thread, owner only |
+| `GET /api/bridge/insights`, `POST /api/bridge/insights/jobs` | Pending scoring and summary jobs, optionally scoped to projects |
+| `POST /api/bridge/insights`, `POST /api/bridge/review` | Save versioned results and PR state changes |
 | `GET /api/events`, `GET /api/media/:id` | Owner feed (up to 150 cards in priority order) and protected cover images |
-| `GET /api/settings`, `POST /api/settings` | Read or update summary preferences (same-origin check and `application/json` required on `POST`) |
+| `GET /api/settings`, `POST /api/settings` | Read or update feed preferences (same-origin check and `application/json` required on `POST`) |
 | `POST /api/actions` | JSON with UUID `id`, `event_id`, `kind` (`approve`, `skip`, `comment`, `answer`), `text` for comments or `answer` for structured replies in question order. One decision per card |
 
 Bridge endpoints require `Authorization: Bearer <BRIDGE_TOKEN>` (minimum 16 characters). All `POST` routes require a non-zero `Content-Length` (128 KiB limit except `/api/bridge/events`).

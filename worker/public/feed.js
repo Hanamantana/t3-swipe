@@ -25,6 +25,17 @@ const DELIVERY_META = {
 
 const COMPLETED_DELIVERIES = new Set(['delivered', 'dry_run', 'skipped']);
 const LOCKED_DELIVERIES = new Set(Object.keys(DELIVERY_META));
+const PRIORITY_REASONS = {
+  urgent: 'reasonUrgent',
+  blocked: 'reasonBlocked',
+  risk: 'reasonRisk',
+  review: 'reasonReview',
+  routine: 'reasonRoutine',
+  question: 'reasonQuestion',
+  error: 'reasonError',
+};
+const PRIORITY_SOURCES = new Set(['decisions', 'chat', 'fallback']);
+const MODEL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9.:_+/@-]{0,149}$/;
 const QUICK_CHIPS = [t('continue'), t('diff'), t('test'), t('stop')];
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -49,6 +60,7 @@ const state = {
   activeCommentEventId: null,
   authRequired: false,
   loading: false,
+  historyRequestId: 0,
   toastTimers: new Set(),
   cardRefs: new Map(), // eventId -> { root, gestureLayer, mediaEl, ... }
 };
@@ -92,6 +104,10 @@ const dom = {
   readerTitle: document.getElementById('reader-title'),
   readerContent: document.getElementById('reader-content'),
   readerClose: document.getElementById('reader-close'),
+  historyDialog: document.getElementById('history-dialog'),
+  historyTitle: document.getElementById('history-title'),
+  historyContent: document.getElementById('history-content'),
+  historyClose: document.getElementById('history-close'),
   signoutRow: document.getElementById('signout-row'),
   signoutButton: document.getElementById('signout-button'),
   commentDialog: document.getElementById('comment-dialog'),
@@ -414,6 +430,33 @@ async function apiGetEvents() {
   return data.events;
 }
 
+async function apiGetHistory(eventId) {
+  const response = await fetch(`/api/events/${encodeURIComponent(eventId)}/history`, {
+    method: 'GET',
+    headers: buildAuthHeaders({ Accept: 'application/json' }),
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+
+  if (response.status === 401) {
+    const err = new Error('UNAUTHORIZED');
+    err.status = 401;
+    throw err;
+  }
+
+  if (!response.ok) {
+    const err = new Error(`HTTP_${response.status}`);
+    err.status = response.status;
+    throw err;
+  }
+
+  const data = await response.json();
+  if (!data || !Array.isArray(data.events)) {
+    throw new Error('INVALID_PAYLOAD');
+  }
+  return data.events;
+}
+
 async function apiPostAction({ eventId, kind, text, answer }) {
   const body = {
     event_id: eventId,
@@ -469,13 +512,29 @@ async function apiPostAction({ eventId, kind, text, answer }) {
 
 /* ---------- Data & visibility ---------- */
 
+function normalizePriority(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (typeof raw.score !== 'number' || !Number.isFinite(raw.score)) return null;
+  const score = Math.max(0, Math.min(100, Math.round(raw.score)));
+  const source = typeof raw.source === 'string' && PRIORITY_SOURCES.has(raw.source) ? raw.source : null;
+  const confidence =
+    typeof raw.confidence === 'number' && Number.isFinite(raw.confidence) ? raw.confidence : null;
+  const reason =
+    typeof raw.reason === 'string' && Object.hasOwn(PRIORITY_REASONS, raw.reason) ? raw.reason : null;
+  return { score, source, confidence, reason };
+}
+
 function normalizeEvent(raw) {
   const status = Object.hasOwn(STATUS_META, raw?.status) ? raw.status : 'turn_completed';
   const delivery = raw?.delivery && Object.hasOwn(DELIVERY_META, raw.delivery) ? raw.delivery : null;
+  const rawProject = typeof raw?.project === 'string' ? raw.project.trim() : '';
+  const historyCount =
+    Number.isInteger(raw?.historyCount) && raw.historyCount > 0 ? raw.historyCount : 0;
   return {
     id: String(raw?.id ?? ''),
     title: typeof raw?.title === 'string' && raw.title.trim() ? raw.title.trim() : t('untitled'),
-    project: typeof raw?.project === 'string' && raw.project.trim() ? raw.project.trim() : t('project'),
+    project: rawProject || t('project'),
+    rawProject,
     branch: typeof raw?.branch === 'string' ? raw.branch.trim() : '',
     status,
     summary: typeof raw?.summary === 'string' ? raw.summary.trim() : '',
@@ -485,6 +544,8 @@ function normalizeEvent(raw) {
     decisionKind: raw?.decision_kind,
     interaction: raw?.interaction || null,
     review: raw?.review || null,
+    priority: normalizePriority(raw?.priority),
+    historyCount,
     media_urls: Array.isArray(raw?.media_urls) ? raw.media_urls.map(safeRelativeMediaUrl) : [],
     media_url: safeRelativeMediaUrl(raw?.media_url),
     delivery,
@@ -706,6 +767,7 @@ function updateCardContent(ref, event) {
   const isError = event.status === 'error';
 
   ref.root.dataset.status = event.status;
+  ref.root.setAttribute('aria-label', event.title);
   ref.statusBadge.dataset.status = event.status;
   const info=event.interaction?.type==='info';
   ref.statusLabel.textContent = info ? t('notification') : event.interaction?.type==='review' ? t('review') : statusMeta.label;
@@ -719,6 +781,35 @@ function updateCardContent(ref, event) {
     ref.branchEl.textContent = '';
   }
 
+  if (event.priority) {
+    const reasonLabel = event.priority.reason ? t(PRIORITY_REASONS[event.priority.reason]) : '';
+    ref.priorityEl.hidden = false;
+    ref.priorityEl.dataset.reason = event.priority.reason || '';
+    ref.priorityEl.textContent = reasonLabel
+      ? `${event.priority.score} \u00b7 ${reasonLabel}`
+      : String(event.priority.score);
+    ref.priorityEl.setAttribute(
+      'aria-label',
+      [`${t('priorityScore')} ${event.priority.score}`, reasonLabel].filter(Boolean).join(', '),
+    );
+    const tipParts = [];
+    if (event.priority.source) tipParts.push(event.priority.source);
+    if (event.priority.confidence !== null) {
+      const pct = event.priority.confidence <= 1
+        ? Math.round(event.priority.confidence * 100)
+        : Math.round(event.priority.confidence);
+      tipParts.push(`${pct}%`);
+    }
+    if (tipParts.length) ref.priorityEl.title = tipParts.join(' \u00b7 ');
+    else ref.priorityEl.removeAttribute('title');
+  } else {
+    ref.priorityEl.hidden = true;
+    ref.priorityEl.textContent = '';
+    delete ref.priorityEl.dataset.reason;
+    ref.priorityEl.removeAttribute('aria-label');
+    ref.priorityEl.removeAttribute('title');
+  }
+
   ref.titleEl.textContent = event.title;
   ref.summaryEl.hidden = !event.summary || event.interaction?.source==='native';
   const preview = event.subtitle || event.summary;
@@ -727,7 +818,17 @@ function updateCardContent(ref, event) {
     if (event.subtitle) ref.summaryEl.textContent = preview;
     else renderMarkdown(ref.summaryEl, preview);
     ref.summaryEl.dataset.short = String(Boolean(event.subtitle));
-    if (event.subtitle) ref.readMore.hidden = false;
+    const clipped = ref.summaryEl.scrollHeight > ref.summaryEl.clientHeight + 1;
+    ref.summaryEl.classList.toggle('clipped', clipped);
+    ref.readMore.hidden = !clipped && !event.subtitle;
+  }
+
+  if (event.historyCount > 0) {
+    ref.historyBtn.hidden = false;
+    ref.historyBtn.textContent = `${t('history')} (${event.historyCount})`;
+  } else {
+    ref.historyBtn.hidden = true;
+    ref.historyBtn.textContent = '';
   }
 
   if (event.url) {
@@ -739,6 +840,7 @@ function updateCardContent(ref, event) {
     ref.linkEl.hidden = true;
     ref.linkEl.removeAttribute('href');
   }
+  ref.linkRow.hidden = Boolean(event.interaction && !event.url && !event.summary && !event.historyCount);
 
   ref.timeEl.textContent = formatRelativeTime(event.created_at);
   ref.timeEl.dateTime = event.created_at || '';
@@ -948,6 +1050,10 @@ function buildCardElement(event) {
   const timeEl = document.createElement('time');
   timeEl.className = 'card-time';
 
+  const priorityEl = document.createElement('span');
+  priorityEl.className = 'priority-meta';
+  priorityEl.hidden = true;
+
   const readMore = document.createElement('button');
   readMore.type = 'button';
   readMore.className = 'read-more';
@@ -961,8 +1067,18 @@ function buildCardElement(event) {
     dom.reader.showModal();
     dom.reader.scrollTop = 0;
   });
-  linkRow.append(readMore, linkEl);
-  metaRow.append(timeEl);
+
+  const historyBtn = document.createElement('button');
+  historyBtn.type = 'button';
+  historyBtn.className = 'history-btn';
+  historyBtn.hidden = true;
+  historyBtn.addEventListener('click', () => {
+    const current = getEventById(event.id);
+    if (current) openHistoryDialog(current);
+  });
+
+  linkRow.append(readMore, historyBtn, linkEl);
+  metaRow.append(priorityEl, timeEl);
   summaryObserver.observe(summaryEl);
 
   const actionDock = document.createElement('div');
@@ -1024,7 +1140,10 @@ function buildCardElement(event) {
     titleEl,
     summaryEl,
     readMore,
+    historyBtn,
+    linkRow,
     linkEl,
+    priorityEl,
     timeEl,
     approveCueLabel,
     skipCueLabel,
@@ -1219,40 +1338,16 @@ function restoreFocusSnapshot(snapshot) {
   }
 }
 
-let snapObserver = null;
-
-function observeFeedCards() {
-  if ('onscrollsnapchange' in HTMLElement.prototype) {
-    return;
-  }
-  if (snapObserver) {
-    snapObserver.disconnect();
-  }
-  snapObserver = new IntersectionObserver(
-    (entries) => {
-      let best = null;
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        if (!best || entry.intersectionRatio > best.intersectionRatio) {
-          best = entry;
-        }
-      }
-      if (best && best.intersectionRatio >= 0.55) {
-        const id = best.target.dataset.eventId;
-        if (id && id !== state.activeEventId) {
-          state.activeEventId = id;
-          updateTopbar(getVisibleEvents());
-        }
-      }
-    },
-    {
-      root: dom.feed,
-      threshold: [0.55, 0.85],
-    },
-  );
-  for (const child of dom.feed.children) {
-    snapObserver.observe(child);
-  }
+// Every card fills the scrollport. After a priority reorder a pending
+// scrollsnapchange can refer to the old ordering, so use the visible card.
+function syncVisibleCard() {
+  const { clientHeight, scrollTop, children } = dom.feed;
+  if (!clientHeight) return;
+  const index = Math.max(0, Math.min(children.length - 1, Math.round(scrollTop / clientHeight)));
+  const id = children[index]?.dataset.eventId;
+  if (!id || id === state.activeEventId) return;
+  state.activeEventId = id;
+  updateTopbar(getVisibleEvents());
 }
 
 function reconcileFeed({ preservePosition = true } = {}) {
@@ -1300,8 +1395,6 @@ function reconcileFeed({ preservePosition = true } = {}) {
       cursor = cursor.nextElementSibling;
     }
   }
-
-  observeFeedCards();
 
   // Keep user's anchored card position
   const targetId = preservePosition && prevActiveId && visibleIds.has(prevActiveId) ? prevActiveId : visible[0].id;
@@ -1447,7 +1540,11 @@ async function handleAction(event, kind, text, { animateDirection = null, answer
 
 /* ---------- Loading & refreshing ---------- */
 
-async function loadEvents({ isRefresh = false, quiet = false } = {}) {
+async function loadEvents({
+  isRefresh = false,
+  quiet = false,
+  preservePosition = isRefresh && dom.feed.scrollTop > 1,
+} = {}) {
   if (state.loading) return;
   state.loading = true;
   dom.refreshButton.classList.add('is-spinning');
@@ -1489,7 +1586,7 @@ async function loadEvents({ isRefresh = false, quiet = false } = {}) {
 
     state.authRequired = false;
     // Follow incoming priority cards at the top without interrupting a reader further down.
-    reconcileFeed({ preservePosition: isRefresh && dom.feed.scrollTop > 1 });
+    reconcileFeed({ preservePosition });
     if (isRefresh && !quiet) {
       showToast(t('refreshed'), 'neutral');
     }
@@ -1671,16 +1768,8 @@ function wireEvents() {
       reconcileFeed({preservePosition:false});
     });
   }
-  // Native scrollsnapchange sync
-  if ('onscrollsnapchange' in HTMLElement.prototype) {
-    dom.feed.addEventListener('scrollsnapchange', (e) => {
-      const target = e.snapTargetBlock;
-      if (target && target.dataset.eventId) {
-        state.activeEventId = target.dataset.eventId;
-        updateTopbar(getVisibleEvents());
-      }
-    });
-  }
+  dom.feed.addEventListener('scroll', syncVisibleCard, { passive: true });
+  dom.feed.addEventListener('scrollend', syncVisibleCard);
 
   dom.refreshButton.addEventListener('click', () => {
     loadEvents({ isRefresh: true });
@@ -1706,76 +1795,526 @@ function wireEvents() {
   dom.readerClose.append(createIcon('close'));
   dom.readerClose.addEventListener('click', () => dom.reader.close());
   wireDialogBackdropDismiss(dom.reader);
+  dom.historyClose.append(createIcon('close'));
+  dom.historyClose.addEventListener('click', () => dom.historyDialog.close());
+  wireDialogBackdropDismiss(dom.historyDialog);
   wireSettings();
   wireFilters();
   wireReplies();
 }
 
+function renderHistoryItems(event, items) {
+  const nodes = [];
+  if (event.title) {
+    const heading = document.createElement('p');
+    heading.className = 'history-thread-title';
+    heading.textContent = event.title;
+    nodes.push(heading);
+  }
+  if (!items.length) {
+    const empty = document.createElement('p');
+    empty.className = 'history-state';
+    empty.textContent = t('historyEmpty');
+    nodes.push(empty);
+    dom.historyContent.replaceChildren(...nodes);
+    return;
+  }
+  for (const raw of items) {
+    const article = document.createElement('article');
+    article.className = 'history-item';
+
+    const meta = document.createElement('div');
+    meta.className = 'history-item-meta';
+    const statusKey = Object.hasOwn(STATUS_META, raw?.status) ? raw.status : null;
+    if (statusKey) {
+      const statusEl = document.createElement('span');
+      statusEl.dataset.kind = statusKey;
+      statusEl.textContent = STATUS_META[statusKey].label;
+      meta.append(statusEl);
+    }
+    const createdAt = typeof raw?.created_at === 'string' ? raw.created_at : '';
+    if (createdAt) {
+      const timeEl = document.createElement('time');
+      timeEl.dateTime = createdAt;
+      timeEl.textContent = formatRelativeTime(createdAt);
+      meta.append(timeEl);
+    }
+    const deliveryKey = raw?.delivery && Object.hasOwn(DELIVERY_META, raw.delivery) ? raw.delivery : null;
+    if (deliveryKey) {
+      const deliveryEl = document.createElement('span');
+      deliveryEl.textContent = DELIVERY_META[deliveryKey].label;
+      meta.append(deliveryEl);
+    }
+    if (meta.childNodes.length) article.append(meta);
+
+    const titleEl = document.createElement('h3');
+    titleEl.className = 'history-item-title';
+    titleEl.textContent =
+      typeof raw?.title === 'string' && raw.title.trim() ? raw.title.trim() : t('untitled');
+    article.append(titleEl);
+
+    const subtitle = typeof raw?.subtitle === 'string' ? raw.subtitle.trim() : '';
+    if (subtitle) {
+      const subtitleEl = document.createElement('p');
+      subtitleEl.className = 'history-item-subtitle';
+      subtitleEl.textContent = subtitle;
+      article.append(subtitleEl);
+    }
+
+    const summaryText = typeof raw?.summary === 'string' ? raw.summary.trim() : '';
+    if (summaryText) {
+      const bodyEl = document.createElement('div');
+      bodyEl.className = 'markdown history-item-summary';
+      renderMarkdown(bodyEl, summaryText);
+      article.append(bodyEl);
+    }
+
+    const safeHref = webLink(raw?.url);
+    if (safeHref) {
+      const link = document.createElement('a');
+      link.className = 'thread-link history-item-link';
+      link.href = safeHref;
+      link.rel = 'noopener noreferrer';
+      if (!isT3Link(safeHref)) link.target = '_blank';
+      link.append(createIcon('external', 14));
+      const label = document.createElement('span');
+      label.textContent = t('thread');
+      link.append(label);
+      article.append(link);
+    }
+
+    nodes.push(article);
+  }
+  dom.historyContent.replaceChildren(...nodes);
+}
+
+async function openHistoryDialog(event) {
+  const reqId = ++state.historyRequestId;
+  dom.historyTitle.textContent = t('history');
+  const subtitle = document.createElement('p');
+  subtitle.className = 'history-thread-title';
+  subtitle.textContent = event.title;
+  const loading = document.createElement('p');
+  loading.className = 'history-state';
+  loading.textContent = t('historyLoading');
+  dom.historyContent.replaceChildren(subtitle, loading);
+  dom.historyDialog.showModal();
+  dom.historyDialog.scrollTop = 0;
+
+  try {
+    const items = await apiGetHistory(event.id);
+    if (reqId !== state.historyRequestId || !dom.historyDialog.open) return;
+    renderHistoryItems(event, items);
+  } catch (err) {
+    if (reqId !== state.historyRequestId || !dom.historyDialog.open) return;
+    if (err.status === 401) {
+      closeDialog(dom.historyDialog);
+      setStoredToken('');
+      state.authRequired = true;
+      showScreen('auth');
+      dom.authError.hidden = false;
+      dom.authError.textContent = t('expired');
+      dom.passcodeInput.focus();
+      return;
+    }
+    const fail = document.createElement('p');
+    fail.className = 'history-state';
+    fail.dataset.tone = 'error';
+    fail.textContent = t('historyFailed');
+    dom.historyContent.replaceChildren(subtitle, fail);
+  }
+}
+
+function normalizeUrlBase(raw) {
+  return String(raw || '').trim().replace(/\/+$/, '');
+}
+
 function wireSettings() {
   const byId = (id) => document.getElementById(id);
   const enabled = byId('ai-enabled');
+  const details = byId('ai-details');
+  const meta = byId('ai-meta');
   const fields = byId('ai-fields');
   const url = byId('ai-url');
   const model = byId('ai-model');
   const limit = byId('ai-limit');
+  const instructions = byId('ai-instructions');
+  const note = byId('ai-note');
+  const grouping = byId('grouping-enabled');
+  const priorityEnabled = byId('priority-enabled');
+  const priorityDetails = byId('priority-details');
+  const priorityMeta = byId('priority-meta');
+  const priorityFields = byId('priority-fields');
+  const priorityUrl = byId('priority-url');
+  const priorityModel = byId('priority-model');
+  const priorityInstructions = byId('priority-instructions');
+  const priorityProjects = byId('priority-projects');
+  const priorityNote = byId('priority-note');
   const save = byId('settings-save');
   const error = byId('ai-error');
   const close = byId('settings-close');
   close.append(createIcon('close'));
   close.addEventListener('click', () => dom.settings.close());
   wireDialogBackdropDismiss(dom.settings);
+
   let urls = [];
+  let normalizedUrls = [];
+  let priorityProviders = [];
+  let priorityUrls = [];
+  let normalizedPriorityUrls = [];
+  let loaded = false;
+
   const showError = (text) => {
     error.textContent = text;
     error.hidden = !text;
   };
+
+  const countActiveBoosts = () => {
+    let count = 0;
+    for (const input of priorityProjects.querySelectorAll('.boost-input')) {
+      const value = Number(input.value.trim());
+      if (input.value.trim() !== '' && Number.isInteger(value) && value !== 0) count += 1;
+    }
+    return count;
+  };
+
+  const updateSummaryMeta = () => {
+    if (!urls.length) {
+      meta.textContent = t('unavailable');
+      return;
+    }
+    if (!enabled.checked) {
+      meta.textContent = t('summaryOff');
+      return;
+    }
+    const parts = [];
+    if (model.value.trim()) parts.push(model.value.trim());
+    if (Number.isFinite(limit.valueAsNumber)) parts.push(String(limit.valueAsNumber));
+    meta.textContent = parts.join(' \u00b7 ') || t('summaryOn');
+  };
+
+  const updatePriorityMeta = () => {
+    if (!priorityProviders.length) {
+      priorityMeta.textContent = t('unavailable');
+      return;
+    }
+    if (!priorityEnabled.checked) {
+      priorityMeta.textContent = t('summaryOff');
+      return;
+    }
+    const parts = [];
+    if (priorityModel.value.trim()) parts.push(priorityModel.value.trim());
+    const boosts = countActiveBoosts();
+    if (boosts > 0) parts.push(`${boosts} ${t('boostsCount')}`);
+    priorityMeta.textContent = parts.join(' \u00b7 ') || t('summaryOn');
+  };
+
+  const syncPriorityModelsAndNote = ({ autofillModel = false } = {}) => {
+    if (!priorityProviders.length) {
+      byId('priority-approved-models').replaceChildren();
+      priorityNote.textContent = t('noPriorityProvider');
+      return;
+    }
+    const base = normalizeUrlBase(priorityUrl.value);
+    const matching = priorityProviders.filter((p) => normalizeUrlBase(p.url) === base);
+    const pool = matching.length ? matching : priorityProviders;
+    const models = Array.from(new Set(pool.map((p) => p.model).filter(Boolean)));
+    byId('priority-approved-models').replaceChildren(...models.map((value) => new Option(value, value)));
+    if (autofillModel && matching.length && !models.includes(priorityModel.value.trim())) {
+      priorityModel.value = matching[0].model || '';
+    }
+    const currentModel = priorityModel.value.trim();
+    const matched = matching.find((p) => p.model === currentModel) || (matching.length === 1 ? matching[0] : null);
+    if (matched) {
+      const kindLabel = matched.kind === 'decisions' ? t('providerDecisions') : matched.kind === 'chat' ? t('providerChat') : '';
+      priorityNote.textContent = kindLabel
+        ? `${kindLabel}. ${t('priorityApiHint')}`
+        : t('priorityApiHint');
+    } else {
+      priorityNote.textContent = t('priorityApiHint');
+    }
+  };
+
+  const renderBoostRows = (savedProjects) => {
+    const projectSet = new Set();
+    for (const event of state.events) {
+      if (event.rawProject) projectSet.add(event.rawProject);
+    }
+    for (const key of Object.keys(savedProjects || {})) {
+      if (key.trim()) projectSet.add(key);
+    }
+    const names = Array.from(projectSet).sort((a, b) => a.localeCompare(b, language));
+    if (!names.length) {
+      const empty = document.createElement('p');
+      empty.className = 'boost-empty';
+      empty.textContent = t('noProjectsYet');
+      priorityProjects.replaceChildren(empty);
+      return;
+    }
+    const rows = names.map((name) => {
+      const rawValue = savedProjects && Object.hasOwn(savedProjects, name) ? Number(savedProjects[name]) : 0;
+      const value = Number.isInteger(rawValue) ? Math.max(-20, Math.min(20, rawValue)) : 0;
+
+      const row = document.createElement('div');
+      row.className = 'boost-row';
+      row.dataset.project = name;
+
+      const labelEl = document.createElement('span');
+      labelEl.className = 'boost-name';
+      labelEl.textContent = name;
+      labelEl.title = name;
+
+      const stepper = document.createElement('div');
+      stepper.className = 'boost-stepper';
+
+      const minusBtn = document.createElement('button');
+      minusBtn.type = 'button';
+      minusBtn.className = 'boost-step';
+      minusBtn.dataset.step = '-1';
+      minusBtn.textContent = '\u2212';
+      minusBtn.setAttribute('aria-label', `${t('decreaseBoost')} ${name}`);
+
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.className = 'text-input boost-input';
+      input.min = '-20';
+      input.max = '20';
+      input.step = '1';
+      input.inputMode = 'numeric';
+      input.value = String(value);
+      input.setAttribute('aria-label', `${t('boostFor')} ${name}`);
+
+      const plusBtn = document.createElement('button');
+      plusBtn.type = 'button';
+      plusBtn.className = 'boost-step';
+      plusBtn.dataset.step = '1';
+      plusBtn.textContent = '+';
+      plusBtn.setAttribute('aria-label', `${t('increaseBoost')} ${name}`);
+
+      const adjust = (delta) => {
+        const current = Number(input.value.trim());
+        const base = input.value.trim() !== '' && Number.isFinite(current) ? Math.round(current) : 0;
+        input.value = String(Math.max(-20, Math.min(20, base + delta)));
+        showError('');
+        updatePriorityMeta();
+      };
+      minusBtn.addEventListener('click', () => adjust(-1));
+      plusBtn.addEventListener('click', () => adjust(1));
+      input.addEventListener('input', () => {
+        showError('');
+        updatePriorityMeta();
+      });
+
+      stepper.append(minusBtn, input, plusBtn);
+      row.append(labelEl, stepper);
+      return row;
+    });
+    priorityProjects.replaceChildren(...rows);
+  };
+
   enabled.addEventListener('change', () => {
-    fields.disabled = !enabled.checked;
+    fields.disabled = !enabled.checked || !urls.length;
+    if (enabled.checked && (!url.value.trim() || !model.value.trim())) details.open = true;
     showError('');
+    updateSummaryMeta();
   });
+  model.addEventListener('input', updateSummaryMeta);
+  limit.addEventListener('input', updateSummaryMeta);
+
+  priorityEnabled.addEventListener('change', () => {
+    priorityFields.disabled = !priorityEnabled.checked || !priorityProviders.length;
+    if (priorityEnabled.checked && (!priorityUrl.value.trim() || !priorityModel.value.trim())) {
+      priorityDetails.open = true;
+    }
+    showError('');
+    updatePriorityMeta();
+  });
+  priorityUrl.addEventListener('input', () => {
+    showError('');
+    syncPriorityModelsAndNote({ autofillModel: false });
+  });
+  priorityUrl.addEventListener('change', () => {
+    syncPriorityModelsAndNote({ autofillModel: true });
+    updatePriorityMeta();
+  });
+  priorityModel.addEventListener('input', () => {
+    syncPriorityModelsAndNote({ autofillModel: false });
+    updatePriorityMeta();
+  });
+
   byId('settings-toggle').addEventListener('click', async () => {
+    loaded = false;
+    details.open = false;
+    priorityDetails.open = false;
     dom.settings.showModal();
-    fields.disabled = enabled.disabled = save.disabled = true;
+    fields.disabled = enabled.disabled = grouping.disabled = priorityEnabled.disabled = priorityFields.disabled = save.disabled = true;
     showError('');
     try {
-      const response = await fetch('/api/settings', {headers: buildAuthHeaders(), cache: 'no-store'});
+      const response = await fetch('/api/settings', { headers: buildAuthHeaders(), cache: 'no-store' });
       if (!response.ok) throw new Error();
       const data = await response.json();
-      urls = data.urls;
-      byId('approved-urls').replaceChildren(...urls.map(value => new Option(value,value)));
-      enabled.checked = data.enabled;
+      urls = Array.isArray(data.urls) ? data.urls.filter((u) => typeof u === 'string' && u) : [];
+      normalizedUrls = urls.map(normalizeUrlBase);
+      byId('approved-urls').replaceChildren(...urls.map((value) => new Option(value, value)));
+
+      const summaryActive = urls.length > 0 && data.enabled === true;
+      enabled.checked = summaryActive;
       enabled.disabled = urls.length === 0;
-      fields.disabled = !data.enabled;
-      model.value = data.model;
-      url.value = data.url;
-      limit.value = data.limit;
-      byId('ai-note').textContent = urls.length
-        ? t('limitNote')
-        : t('configure');
-      save.disabled = !urls.length;
+      fields.disabled = !summaryActive;
+      model.value = typeof data.model === 'string' ? data.model : '';
+      url.value = typeof data.url === 'string' && data.url ? data.url : urls[0] || '';
+      limit.value = Number.isInteger(data.limit) ? String(data.limit) : '180';
+      instructions.value = typeof data.summaryInstructions === 'string' ? data.summaryInstructions : '';
+      note.textContent = urls.length ? t('limitNote') : t('configure');
+      updateSummaryMeta();
+
+      grouping.checked = data.grouping === true;
+      grouping.disabled = false;
+
+      const p = data.priority && typeof data.priority === 'object' ? data.priority : {};
+      priorityProviders = Array.isArray(p.providers)
+        ? p.providers.filter((item) => item && typeof item.url === 'string' && item.url)
+        : [];
+      priorityUrls = Array.from(new Set(priorityProviders.map((item) => item.url)));
+      normalizedPriorityUrls = priorityUrls.map(normalizeUrlBase);
+      byId('priority-approved-urls').replaceChildren(...priorityUrls.map((value) => new Option(value, value)));
+
+      const priorityActive = priorityProviders.length > 0 && p.enabled === true;
+      priorityEnabled.checked = priorityActive;
+      priorityEnabled.disabled = priorityProviders.length === 0;
+      priorityFields.disabled = !priorityActive;
+      priorityUrl.value =
+        typeof p.url === 'string' && p.url ? p.url : priorityUrls[0] || '';
+      priorityModel.value =
+        typeof p.model === 'string' && p.model ? p.model : priorityProviders[0]?.model || '';
+      priorityInstructions.value = typeof p.instructions === 'string' ? p.instructions : '';
+      renderBoostRows(p.projects && typeof p.projects === 'object' ? p.projects : {});
+      syncPriorityModelsAndNote({ autofillModel: false });
+      updatePriorityMeta();
+
+      loaded = true;
+      save.disabled = false;
     } catch {
       showError(t('settingsFailed'));
     }
   });
+
   byId('settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const base = url.value.trim().replace(/\/+$/, '');
-    if (enabled.checked && !urls.includes(base)) {
-      showError(t('chooseUrl'));
-      return;
+    if (!loaded) return;
+
+    const summaryBase = normalizeUrlBase(url.value);
+    const summaryModel = model.value.trim();
+    const summaryLimit = limit.valueAsNumber;
+    const summaryWanted = Boolean(enabled.checked && urls.length > 0);
+
+    if (summaryWanted) {
+      const idx = normalizedUrls.indexOf(summaryBase);
+      if (idx < 0) {
+        details.open = true;
+        showError(t('chooseUrl'));
+        url.focus();
+        return;
+      }
+      if (!MODEL_NAME_RE.test(summaryModel)) {
+        details.open = true;
+        showError(t('saveFailed'));
+        model.focus();
+        return;
+      }
+      if (!Number.isInteger(summaryLimit) || summaryLimit < 40 || summaryLimit > 700) {
+        details.open = true;
+        showError(t('limitNote'));
+        limit.focus();
+        return;
+      }
     }
+
+    const priorityBase = normalizeUrlBase(priorityUrl.value);
+    const priorityModelVal = priorityModel.value.trim();
+    const priorityWanted = Boolean(priorityEnabled.checked && priorityProviders.length > 0);
+
+    if (priorityWanted) {
+      const idx = normalizedPriorityUrls.indexOf(priorityBase);
+      if (idx < 0) {
+        priorityDetails.open = true;
+        showError(t('priorityChooseUrl'));
+        priorityUrl.focus();
+        return;
+      }
+      if (!MODEL_NAME_RE.test(priorityModelVal)) {
+        priorityDetails.open = true;
+        showError(t('priorityModelRequired'));
+        priorityModel.focus();
+        return;
+      }
+    }
+
+    const projects = {};
+    for (const row of priorityProjects.querySelectorAll('.boost-row')) {
+      const name = row.dataset.project;
+      const input = row.querySelector('.boost-input');
+      const raw = input.value.trim();
+      if (raw === '') continue;
+      const parsed = Number(raw);
+      if (!Number.isInteger(parsed) || parsed < -20 || parsed > 20) {
+        priorityDetails.open = true;
+        showError(t('priorityBoostRange'));
+        input.focus();
+        return;
+      }
+      if (parsed !== 0) projects[name] = parsed;
+    }
+
     showError('');
     save.disabled = true;
     try {
-      const body = {enabled:enabled.checked, url:enabled.checked ? base : urls[0], model:model.value.trim(), limit:limit.valueAsNumber};
-      if (!enabled.checked) {
-        if (!limit.validity.valid || !Number.isInteger(body.limit) || body.limit < 40 || body.limit > 700) body.limit = 180;
-        if (!/^[a-zA-Z0-9][a-zA-Z0-9.:_+/@-]{0,149}$/.test(body.model)) body.model = '';
-      }
-      const response = await fetch('/api/settings', {method:'POST', headers:buildAuthHeaders({'Content-Type':'application/json'}), body:JSON.stringify(body), redirect:'error'});
+      const summaryUrlIdx = normalizedUrls.indexOf(summaryBase);
+      const priorityUrlIdx = normalizedPriorityUrls.indexOf(priorityBase);
+      const body = {
+        enabled: summaryWanted,
+        url: summaryWanted
+          ? urls[summaryUrlIdx]
+          : summaryUrlIdx >= 0
+            ? urls[summaryUrlIdx]
+            : urls[0] || '',
+        model: summaryWanted
+          ? summaryModel
+          : MODEL_NAME_RE.test(summaryModel)
+            ? summaryModel
+            : '',
+        limit:
+          Number.isInteger(summaryLimit) && summaryLimit >= 40 && summaryLimit <= 700
+            ? summaryLimit
+            : 180,
+        summaryInstructions: instructions.value.trim(),
+        grouping: Boolean(grouping.checked),
+        priority: {
+          enabled: priorityWanted,
+          url: priorityWanted
+            ? priorityUrls[priorityUrlIdx]
+            : priorityUrlIdx >= 0
+              ? priorityUrls[priorityUrlIdx]
+              : priorityUrls[0] || '',
+          model: priorityWanted
+            ? priorityModelVal
+            : MODEL_NAME_RE.test(priorityModelVal)
+              ? priorityModelVal
+              : '',
+          instructions: priorityInstructions.value.trim(),
+          projects,
+        },
+      };
+      const response = await fetch('/api/settings', {
+        method: 'POST',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(body),
+        redirect: 'error',
+      });
       if (!response.ok) throw new Error();
       dom.settings.close();
       showToast(t('saved'), 'success');
+      await loadEvents({ isRefresh: true, quiet: true, preservePosition: true });
     } catch {
       showError(t('saveFailed'));
     } finally {
@@ -1888,6 +2427,7 @@ function wireReplies() {
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (['ArrowLeft', 'ArrowRight', 'c', 'C', 'с', 'С'].includes(e.key)) syncVisibleCard();
 
     const visible = getVisibleEvents();
     if (visible.length === 0) return;

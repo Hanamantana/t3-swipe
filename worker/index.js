@@ -1,5 +1,6 @@
+import { feed, history, work, saveInsights } from './smart-feed.js';
 import { webLink } from './public/thread-links.js';
-import { validInteraction, normalizeAnswer, cardFromRow, keyPattern } from './interaction.js';
+import { validInteraction, normalizeAnswer, keyPattern } from './interaction.js';
 import { preferences, providers, saveSummary } from './preferences.js';
 import { bearer, owner } from './auth.js';
 
@@ -47,6 +48,7 @@ async function ingest(req, { DB, MEDIA }) {
   const interaction = e.interaction ? JSON.stringify(e.interaction) : null;
   const review = e.review ? JSON.stringify(e.review) : null;
   check(!review || review.length <= 4096);
+  const threadKey = !interaction && e.status !== 'pending_question' ? webLink(e.url) : null;
   const find = () => DB.prepare('SELECT id FROM events WHERE dedupe_key=?').bind(e.dedupe_key).first();
   const old = await find();
   if (old) {
@@ -73,7 +75,7 @@ async function ingest(req, { DB, MEDIA }) {
     throw error;
   }
   const result = await DB.prepare(
-    'INSERT INTO events (id,dedupe_key,project,title,branch,status,url,summary,created_at,media_key,subtitle,interaction,review,media_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING',
+    'INSERT INTO events (id,dedupe_key,project,title,branch,status,url,summary,created_at,media_key,subtitle,interaction,review,media_count,thread_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING',
   )
     .bind(
       id,
@@ -90,6 +92,7 @@ async function ingest(req, { DB, MEDIA }) {
       interaction,
       review,
       media.length,
+      threadKey,
     )
     .run();
   if (result.meta.changes) return json({ id }, 201);
@@ -137,6 +140,35 @@ async function decision(req, DB) {
 async function bridge(req, path, env) {
   const { DB } = env;
   check(await bearer(req, env.BRIDGE_TOKEN), 401);
+  if (path === '/api/bridge/insights/jobs' && req.method === 'POST') {
+    const { projects } = await req.json();
+    check(Array.isArray(projects) && projects.every((p) => validText(p, 180)));
+    return json(await work(DB, projects));
+  }
+  if (path === '/api/bridge/insights' && req.method === 'GET') return json(await work(DB));
+  if (path === '/api/bridge/insights' && req.method === 'POST') {
+    check(await saveInsights(DB, await req.json()));
+    return json({ ok: true });
+  }
+  if (path === '/api/bridge/review' && req.method === 'POST') {
+    const { id, key, review, created_at } = await req.json();
+    check(
+      uuid.test(id) &&
+        keyPattern.test(key) &&
+        review &&
+        JSON.stringify(review).length <= 4096 &&
+        Number.isFinite(Date.parse(created_at)),
+    );
+    const text = JSON.stringify(review);
+    const result = await DB.prepare(
+      `UPDATE events SET review=?,created_at=max(created_at,?),
+      revision=revision+1,priority_key=NULL,summary_key=NULL,priority_json=NULL,subtitle=NULL
+      WHERE id=? AND dedupe_key=? AND interaction IS NULL AND review IS NOT ?`,
+    )
+      .bind(text, new Date(created_at).toISOString(), id, key, text)
+      .run();
+    return json({ updated: result.meta.changes });
+  }
   if (path === '/api/bridge/providers' && req.method === 'POST') {
     check(await providers(DB, await req.json()));
     return json({ ok: true });
@@ -199,22 +231,11 @@ async function route(req, env) {
   if (path.startsWith('/api/bridge/') || path === '/api/bridge') return bridge(req, path, env);
   if (path.startsWith('/api/') || env.AUTH_MODE !== 'passcode') check(await owner(req, env), 401);
   if (path === '/api/settings' && req.method === 'GET') return json(await preferences(env.DB));
-  if (path === '/api/events' && req.method === 'GET') {
-    const { results } = await env.DB.prepare(
-      `SELECT e.id,e.title,e.project,e.branch,e.status,e.url,e.summary,e.subtitle,e.created_at,
-       e.interaction,e.review,e.media_count,a.delivery,
-       CASE WHEN a.answer IS NULL THEN a.kind ELSE 'answer' END AS decision_kind
-       FROM events e LEFT JOIN actions a ON a.event_id=e.id WHERE e.retired=0
-       ORDER BY CASE
-         WHEN a.delivery IN ('failed','uncertain') THEN 1
-         WHEN a.id IS NOT NULL THEN 3
-         WHEN e.status='pending_question' THEN 0
-         WHEN e.status='error' THEN 1
-         ELSE 2
-       END, e.created_at DESC, e.id ASC
-       LIMIT 150`,
-    ).all();
-    return json({ events: results.map(cardFromRow) });
+  if (path === '/api/events' && req.method === 'GET') return json({ events: await feed(env.DB) });
+  const historyPath = path.match(/^\/api\/events\/([a-f0-9-]+)\/history$/);
+  if (historyPath && req.method === 'GET') {
+    check(uuid.test(historyPath[1]), 404);
+    return json({ events: await history(env.DB, historyPath[1]) });
   }
   if (['/api/actions', '/api/settings'].includes(path) && req.method === 'POST') {
     check(!req.headers.has('origin') || req.headers.get('origin') === url.origin, 403);

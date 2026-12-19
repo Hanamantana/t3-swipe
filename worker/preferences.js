@@ -1,4 +1,4 @@
-// The bridge publishes only its base URLs and a suggested model. Credentials stay local.
+// Only endpoint metadata is public to the owner. Keys live on the bridge.
 const store = (db, name, value) =>
   db
     .prepare(
@@ -7,62 +7,125 @@ const store = (db, name, value) =>
     .bind(name, JSON.stringify(value))
     .run();
 
+const modelName = /^[a-zA-Z0-9][a-zA-Z0-9.:_+/@-]{0,149}$/;
+const validModel = (name) => typeof name === 'string' && (!name || modelName.test(name));
+const validUrl = (item) => {
+  if (typeof item !== 'string' || item.length > 500 || !URL.canParse(item)) return false;
+  const url = new URL(item);
+  const local = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  return (
+    (local || url.protocol === 'https:') && !url.username && !url.password && !url.search && !url.hash
+  );
+};
+
 export async function preferences(db) {
   const { results } = await db.prepare('SELECT name,value FROM preferences').all();
   const values = Object.fromEntries(results.map((row) => [row.name, JSON.parse(row.value)]));
-  const { urls = [], suggestion = '' } = values.providers || {};
+  const {
+    urls = [],
+    suggestion = '',
+    priorityProviders: providers = [],
+    priorityDefault = false,
+  } = values.providers || {};
   const selection = values.summary || {};
-  const available = urls.includes(selection.url);
+  const priority = selection.priority;
+  const selected = providers.find((p) => p.url === priority?.url);
   return {
     urls,
-    url: available ? selection.url : urls[0] || '',
+    url: urls.includes(selection.url) ? selection.url : urls[0] || '',
     model: selection.model || suggestion,
-    enabled: available && selection.enabled === true,
+    enabled: urls.includes(selection.url) && selection.enabled === true,
     limit: selection.limit || 180,
+    summaryInstructions: selection.summaryInstructions || '',
+    grouping: selection.grouping ?? true,
+    priority: {
+      providers,
+      url: selected?.url || providers[0]?.url || '',
+      model: (selected && priority.model) || providers[0]?.model || '',
+      enabled: priority ? !!selected && priority.enabled : !!providers.length && priorityDefault,
+      instructions: priority?.instructions || '',
+      projects: priority?.projects || {},
+    },
   };
 }
 
-const modelName = /^[a-zA-Z0-9][a-zA-Z0-9.:_+/@-]{0,149}$/;
 export async function providers(db, data) {
-  const { urls, suggestion } = data || {};
+  const { urls, suggestion, priorityProviders = [], priorityDefault = false } = data || {};
   if (
     !Array.isArray(urls) ||
     urls.length > 16 ||
-    typeof suggestion !== 'string' ||
-    (suggestion && !modelName.test(suggestion))
+    !urls.every(validUrl) ||
+    !validModel(suggestion) ||
+    typeof priorityDefault !== 'boolean' ||
+    !Array.isArray(priorityProviders) ||
+    priorityProviders.length > 8 ||
+    !priorityProviders.every(
+      (p) =>
+        p && validUrl(p.url) && p.model && validModel(p.model) && ['decisions', 'chat'].includes(p.kind),
+    )
   )
     return false;
-  for (const item of urls) {
-    if (typeof item !== 'string' || item.length > 500 || !URL.canParse(item)) return false;
-    const url = new URL(item);
-    if (
-      !['https:', 'http:'].includes(url.protocol) ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash
-    )
-      return false;
-  }
-  await store(db, 'providers', { urls, suggestion });
+  await store(db, 'providers', {
+    urls,
+    suggestion,
+    priorityDefault,
+    priorityProviders: priorityProviders.map(({ url, model, kind }) => ({ url, model, kind })),
+  });
   return true;
 }
 
 export async function saveSummary(db, data) {
-  const { enabled, model, url, limit } = data || {};
-  const { urls } = await preferences(db);
+  const current = await preferences(db);
+  const {
+    enabled,
+    model,
+    url,
+    limit,
+    grouping = current.grouping,
+    summaryInstructions = current.summaryInstructions,
+    priority = current.priority,
+  } = data || {};
   if (
     typeof enabled !== 'boolean' ||
-    typeof model !== 'string' ||
+    !validModel(model) ||
     typeof url !== 'string' ||
-    (model && !modelName.test(model)) ||
-    (url && !urls.includes(url)) ||
+    (url && !current.urls.includes(url)) ||
     (enabled && (!model || !url)) ||
     !Number.isInteger(limit) ||
     limit < 40 ||
-    limit > 700
+    limit > 700 ||
+    typeof grouping !== 'boolean' ||
+    typeof summaryInstructions !== 'string' ||
+    summaryInstructions.length > 1000 ||
+    !priority
   )
     return false;
-  await store(db, 'summary', { enabled, model, url, limit });
+  const { enabled: on, url: base, model: choice, instructions = '', projects = {} } = priority;
+  if (
+    typeof on !== 'boolean' ||
+    typeof base !== 'string' ||
+    !validModel(choice) ||
+    (base && !current.priority.providers.some((p) => p.url === base)) ||
+    (on && (!choice || !base)) ||
+    typeof instructions !== 'string' ||
+    instructions.length > 1000 ||
+    !projects ||
+    typeof projects !== 'object' ||
+    Array.isArray(projects) ||
+    Object.keys(projects).length > 200 ||
+    Object.entries(projects).some(
+      ([k, v]) => !k.trim() || k.length > 180 || !Number.isInteger(v) || Math.abs(v) > 20,
+    )
+  )
+    return false;
+  await store(db, 'summary', {
+    enabled,
+    model,
+    url,
+    limit,
+    grouping,
+    summaryInstructions,
+    priority: { enabled: on, url: base, model: choice, instructions, projects },
+  });
   return true;
 }

@@ -57,9 +57,47 @@ try {
     return r.fulfill({ status: 201, json: { delivery: 'queued' } });
   });
   const url = 'https://example.org/v1';
-  let settings = { enabled: false, model: 'test', url, limit: 180, urls: [url] };
+  const priorityUrl = 'https://priority.example.org/v1';
+  const serverUrls = [url];
+  const serverProviders = [
+    { url: priorityUrl, model: 'jev-1', kind: 'decisions' },
+    { url, model: 'small', kind: 'chat' },
+  ];
+  let lastSettingsPost = null;
+  let settings = {
+    enabled: false,
+    model: 'test',
+    url,
+    limit: 180,
+    urls: serverUrls,
+    summaryInstructions: '',
+    grouping: false,
+    priority: {
+      enabled: false,
+      url: priorityUrl,
+      model: 'jev-1',
+      instructions: '',
+      projects: { Legacy: 5 },
+      providers: serverProviders,
+    },
+  };
   await page.route('**/api/settings', (r) => {
-    if (r.request().method() === 'POST') settings = { ...settings, ...r.request().postDataJSON() };
+    if (r.request().method() === 'POST') {
+      const body = r.request().postDataJSON();
+      lastSettingsPost = body;
+      assert.equal(Object.hasOwn(body, 'urls'), false);
+      assert.equal(Object.hasOwn(body.priority, 'providers'), false);
+      settings = {
+        ...settings,
+        ...body,
+        urls: settings.urls,
+        priority: {
+          ...settings.priority,
+          ...body.priority,
+          providers: settings.priority.providers,
+        },
+      };
+    }
     return r.fulfill({ json: settings });
   });
   await page.goto(host);
@@ -148,6 +186,7 @@ try {
   assert.equal(await page.locator('.event-card').count(), 4);
   await page.click('#settings-toggle');
   await page.check('#ai-enabled');
+  await page.click('#ai-details > summary');
   await page.fill('#ai-limit', '90');
   await page.fill('#ai-model', 'small');
   await page.fill('#ai-url', 'https://example.org/other');
@@ -157,8 +196,23 @@ try {
   await page.fill('#ai-url', url);
   await page.click('#settings-save');
   await page.waitForSelector('#settings-dialog', { state: 'hidden' });
-  assert.deepEqual(settings, { enabled: true, url, urls: [url], model: 'small', limit: 90 });
+  assert.deepEqual(lastSettingsPost, {
+    enabled: true,
+    url,
+    model: 'small',
+    limit: 90,
+    summaryInstructions: '',
+    grouping: false,
+    priority: {
+      enabled: false,
+      url: priorityUrl,
+      model: 'jev-1',
+      instructions: '',
+      projects: { Legacy: 5 },
+    },
+  });
   await page.click('#settings-toggle');
+  await page.click('#ai-details > summary');
   await page.waitForSelector('#ai-limit:enabled');
   assert.equal(await page.inputValue('#ai-limit'), '90');
   await page.click('#settings-close');
@@ -168,20 +222,30 @@ try {
   await page.click('#refresh-button');
   await page.waitForSelector('#refresh-button:not(.is-spinning)');
   await page.click('#settings-toggle');
-  await page.waitForSelector('#ai-limit:enabled');
+  await page.waitForSelector('#settings-save:enabled');
   await page.locator('#settings-dialog').evaluate(async (dialog) => {
     await Promise.allSettled(dialog.getAnimations().map((animation) => animation.finished));
   });
   assert.ok(await page.isHidden('#signout-row'));
   const bounds = await page.locator('#settings-dialog').evaluate((dialog) => ({
     overflow: dialog.scrollHeight - dialog.clientHeight,
+    overflowX: dialog.scrollWidth - dialog.clientWidth,
     offset: dialog.scrollTop,
     bottom: dialog.querySelector('#settings-save').getBoundingClientRect().bottom,
   }));
   assert.equal(bounds.overflow, 0);
+  assert.equal(bounds.overflowX, 0);
   assert.equal(bounds.offset, 0);
   assert.ok(bounds.bottom <= 568);
   if (process.env.UI_SCREENSHOT) await page.screenshot({ path: process.env.UI_SCREENSHOT });
+  await page.click('#priority-details > summary');
+  const expandedOverflowX = await page
+    .locator('#settings-dialog')
+    .evaluate((dialog) => dialog.scrollWidth - dialog.clientWidth);
+  assert.equal(expandedOverflowX, 0);
+  if (process.env.UI_SAMPLE_DIR) {
+    await page.screenshot({ path: process.env.UI_SAMPLE_DIR + '/settings-320-expanded.png' });
+  }
   console.log('320×568 settings fit without scrolling', bounds);
   await page.click('#settings-close');
   await page.evaluate((token) => sessionStorage.setItem('t3_swipe_token', token), passcode);
@@ -461,6 +525,214 @@ try {
     ['answer', 'answer', 'answer', 'answer', 'skip'],
   );
   console.log('Binary, multi, custom, comparison, zoom, review notes, notification and PR OK');
+
+  // Smart Priority score/reason, Smart Grouping history dialog, settings/boosts,
+  // position-preserving refresh after save, and missing-provider graceful fallback.
+  let smartEvents = [
+    {
+      ...card,
+      id: 'smart-1',
+      title: 'Fix payment retry',
+      project: 'Atlas',
+      status: 'error',
+      summary:
+        'Payment retries are still failing after the deploy. Pause the rollout and check the retry policy.',
+      subtitle: 'Payment retries failed after the deploy. Pause the rollout.',
+      priority: { score: 92, source: 'decisions', confidence: 0.91, reason: 'urgent' },
+      historyCount: 2,
+    },
+    {
+      ...card,
+      id: 'smart-2',
+      title: 'Review layout PR',
+      project: 'Fixture',
+      status: 'pr_ready',
+      summary: 'Ready for review.',
+      priority: { score: 64, source: 'chat', confidence: 0.72, reason: 'review' },
+      historyCount: 0,
+    },
+  ];
+  await page.route('**/api/events', (route) => route.fulfill({ json: { events: smartEvents } }));
+  const historyRequests = [];
+  await page.route('**/api/events/*/history', (route) => {
+    assert.equal(route.request().headers().authorization, 'Bearer ' + passcode);
+    historyRequests.push(new URL(route.request().url()).pathname);
+    return route.fulfill({
+      json: {
+        events: [
+          {
+            title: 'Earlier retry check',
+            summary:
+              '**Retried.** [Log](https://example.org/log) [bad](javascript:alert(1))\n\n<script>bad()</script><img src=x onerror="bad()">',
+            created_at: new Date(Date.now() - 3600_000).toISOString(),
+            status: 'turn_completed',
+            subtitle: 'Second attempt failed',
+            delivery: 'delivered',
+            url: 't3-thread://v2/test/mcp:demo',
+          },
+          {
+            title: 'Initial run',
+            summary: 'Timed out after 10s.',
+            created_at: new Date(Date.now() - 7200_000).toISOString(),
+            status: 'error',
+            subtitle: null,
+            delivery: null,
+            url: 'javascript:bad()',
+          },
+        ],
+      },
+    });
+  });
+
+  await refresh();
+  assert.equal(await byId('smart-1').locator('.priority-meta').textContent(), '92 \u00b7 Urgent');
+  assert.equal(await byId('smart-2').locator('.priority-meta').textContent(), '64 \u00b7 Review');
+  assert.equal(await byId('smart-1').locator('.history-btn').textContent(), 'History (2)');
+  assert.ok(await byId('smart-2').locator('.history-btn').isHidden());
+  await page.setViewportSize({ width: 320, height: 568 });
+  assert.ok(
+    await byId('smart-1')
+      .locator('.card-link-row')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  if (process.env.UI_SAMPLE_DIR) {
+    await byId('smart-1').locator('.card-media.is-loaded').waitFor();
+    await page.evaluate(() => Promise.allSettled(document.getAnimations().map((a) => a.finished)));
+    await page.screenshot({ path: process.env.UI_SAMPLE_DIR + '/smart-card.png' });
+  }
+
+  // History dialog: safe markdown, read-only, no actions.
+  await at(0);
+  assert.equal(await page.textContent('#position-counter'), '1 / 2');
+  await byId('smart-1').locator('.history-btn').click();
+  await page.waitForSelector('#history-dialog[open]');
+  await page.locator('#history-content .history-item').first().waitFor();
+  assert.deepEqual(historyRequests, ['/api/events/smart-1/history']);
+  assert.equal(await page.locator('#history-content .history-item').count(), 2);
+  const firstHistory = page.locator('#history-content .history-item').first();
+  assert.equal(await firstHistory.locator('strong').textContent(), 'Retried.');
+  assert.equal(await firstHistory.locator('script, img').count(), 0);
+  assert.equal(
+    await firstHistory.locator('a.thread-link').getAttribute('href'),
+    'https://app.t3.codes/threads/test/mcp%3Ademo',
+  );
+  assert.equal(
+    await page.locator('#history-content [data-control], #history-content button').count(),
+    0,
+  );
+  assert.equal(await firstHistory.locator('.history-item-summary a').count(), 1);
+  assert.equal(await page.locator('#history-content .history-item').last().locator('a').count(), 0);
+  if (process.env.UI_SAMPLE_DIR) {
+    await page.screenshot({ path: process.env.UI_SAMPLE_DIR + '/history.png' });
+  }
+  await page.click('#history-close');
+  await page.waitForSelector('#history-dialog', { state: 'hidden' });
+
+  // Scroll to second card, open Settings, validate priority URL error, edit summary
+  // instructions, grouping, priority criteria and project boosts, then save and
+  // confirm refresh updates priority/summary without losing position.
+  await page.keyboard.press('ArrowDown');
+  await at(1);
+  await page.click('#settings-toggle');
+  await page.waitForSelector('#settings-save:enabled');
+  await page.click('#ai-details > summary');
+  await page.fill('#ai-instructions', 'Focus on root cause.');
+  await page.check('#grouping-enabled');
+  await page.check('#priority-enabled');
+  await page.click('#priority-details > summary');
+  await page.fill('#priority-url', 'https://unapproved.example.org/v1');
+  await page.click('#settings-save');
+  assert.ok(await page.isVisible('#ai-error'));
+  assert.equal(settings.priority.enabled, false);
+
+  await page.fill('#priority-url', url);
+  await page.dispatchEvent('#priority-url', 'change');
+  assert.equal(await page.inputValue('#priority-model'), 'small');
+  await page.fill('#priority-instructions', 'Elevate blockers.');
+  await page
+    .locator('#priority-projects .boost-row[data-project="Atlas"] .boost-step[data-step="1"]')
+    .click();
+  await page
+    .locator('#priority-projects .boost-row[data-project="Atlas"] .boost-step[data-step="1"]')
+    .click();
+  await page.locator('#priority-projects .boost-row[data-project="Fixture"] .boost-input').fill('-5');
+  await page.locator('#priority-projects .boost-row[data-project="Legacy"] .boost-input').fill('0');
+  if (process.env.UI_SAMPLE_DIR) {
+    await page.screenshot({ path: process.env.UI_SAMPLE_DIR + '/settings-priority.png' });
+  }
+  smartEvents = [
+    {
+      ...smartEvents[0],
+      priority: { score: 98, source: 'chat', confidence: 0.95, reason: 'blocked' },
+      subtitle: 'Updated urgent summary.',
+    },
+    {
+      ...smartEvents[1],
+      priority: { score: 52, source: 'chat', confidence: 0.8, reason: 'routine' },
+      summary: 'Updated review summary.',
+    },
+  ];
+  await page.click('#settings-save');
+  await page.waitForSelector('#settings-dialog', { state: 'hidden' });
+  assert.deepEqual(lastSettingsPost, {
+    enabled: true,
+    url,
+    model: 'small',
+    limit: 90,
+    summaryInstructions: 'Focus on root cause.',
+    grouping: true,
+    priority: {
+      enabled: true,
+      url,
+      model: 'small',
+      instructions: 'Elevate blockers.',
+      projects: { Atlas: 2, Fixture: -5 },
+    },
+  });
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-event-id="smart-2"] .card-summary')?.textContent ===
+      'Updated review summary.',
+  );
+  // Position stays anchored on smart-2 after save+reload.
+  await at(1);
+  assert.equal(await byId('smart-1').locator('.priority-meta').textContent(), '98 \u00b7 Blocked');
+  assert.equal(await byId('smart-2').locator('.priority-meta').textContent(), '52 \u00b7 Routine');
+  assert.equal(await byId('smart-1').locator('.card-summary').textContent(), 'Updated urgent summary.');
+
+  // Graceful handling when no summary or priority providers are configured.
+  settings = {
+    enabled: false,
+    url: '',
+    model: '',
+    limit: 180,
+    urls: [],
+    summaryInstructions: '',
+    grouping: false,
+    priority: {
+      enabled: false,
+      url: '',
+      model: '',
+      instructions: '',
+      projects: {},
+      providers: [],
+    },
+  };
+  await page.click('#settings-toggle');
+  await page.waitForSelector('#grouping-enabled:enabled');
+  assert.ok(await page.isDisabled('#ai-enabled'));
+  assert.ok(await page.isDisabled('#priority-enabled'));
+  assert.ok(await page.isEnabled('#settings-save'));
+  await page.check('#grouping-enabled');
+  smartEvents = smartEvents.map((event) => ({ ...event, priority: undefined }));
+  await page.click('#settings-save');
+  await page.waitForSelector('#settings-dialog', { state: 'hidden' });
+  assert.equal(lastSettingsPost.enabled, false);
+  assert.equal(lastSettingsPost.priority.enabled, false);
+  assert.equal(lastSettingsPost.grouping, true);
+  await byId('smart-1').locator('.priority-meta').waitFor({ state: 'hidden' });
+  console.log('Smart Priority, Smart Grouping history, Smart Summary and boost settings OK');
 } finally {
   await b.close();
 }

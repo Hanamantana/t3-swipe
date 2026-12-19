@@ -181,25 +181,78 @@
               <option value="ru" lang="ru">Русский</option>
             </select>
           </label>
-          <form id="settings-form">
-            <label class="summary-switch">
-              <span data-i18n="ai">Summarize with AI</span>
-              <input type="checkbox" class="toggle-input" id="ai-enabled" />
-            </label>
-            <p class="setting-note"><span data-i18n="aiHint">The model receives new replies. Questions stay unchanged.</span></p>
-            <fieldset id="ai-fields">
-              <label><span data-i18n="apiUrl">API base URL</span>
-                <input class="text-input" type="url" list="approved-urls" autocomplete="off" id="ai-url" placeholder="https://example.org/v1" required />
+          <form id="settings-form" novalidate>
+            <div class="setting-section">
+              <label class="summary-switch">
+                <span data-i18n="ai">Summarize with AI</span>
+                <input type="checkbox" class="toggle-input" id="ai-enabled" />
               </label>
-              <datalist id="approved-urls"></datalist>
-              <label><span data-i18n="model">Model</span>
-                <input class="text-input" id="ai-model" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="150" />
+              <details class="setting-details" id="ai-details">
+                <summary class="setting-summary">
+                  <span class="setting-summary-label" data-i18n="summaryOptions">Options</span>
+                  <span class="setting-summary-meta" id="ai-meta"></span>
+                </summary>
+                <div class="setting-panel">
+                  <p class="setting-note"><span data-i18n="aiHint">The model receives new replies. Questions stay unchanged.</span></p>
+                  <fieldset id="ai-fields">
+                    <label><span data-i18n="apiUrl">API base URL</span>
+                      <input class="text-input" type="url" list="approved-urls" autocomplete="off" id="ai-url" placeholder="https://example.org/v1" required />
+                    </label>
+                    <datalist id="approved-urls"></datalist>
+                    <label><span data-i18n="model">Model</span>
+                      <input class="text-input" id="ai-model" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="150" />
+                    </label>
+                    <label class="limit-row"><span data-i18n="limit">Character limit</span>
+                      <input class="text-input" id="ai-limit" type="number" inputmode="numeric" required min="40" max="700" />
+                    </label>
+                    <label><span data-i18n="summaryInstructions">Summary instructions</span>
+                      <textarea class="text-input setting-textarea" id="ai-instructions" rows="2" maxlength="1000" placeholder="Focus on what changed and next steps…" data-i18n-placeholder="summaryInstructionsPlaceholder"></textarea>
+                    </label>
+                  </fieldset>
+                  <p class="setting-note" id="ai-note"><span data-i18n="apiHint">Configure URLs and keys on the computer running T3.</span></p>
+                </div>
+              </details>
+            </div>
+            <div class="setting-section">
+              <label class="summary-switch">
+                <span data-i18n="grouping">Smart grouping</span>
+                <input type="checkbox" class="toggle-input" id="grouping-enabled" />
               </label>
-              <label class="limit-row"><span data-i18n="limit">Character limit</span>
-                <input class="text-input" id="ai-limit" type="number" inputmode="numeric" required min="40" max="700" />
+              <p class="setting-note setting-note--compact"><span data-i18n="groupingHint">Combine repeated updates from the same thread.</span></p>
+            </div>
+            <div class="setting-section">
+              <label class="summary-switch">
+                <span data-i18n="priority">Smart priority</span>
+                <input type="checkbox" class="toggle-input" id="priority-enabled" />
               </label>
-            </fieldset>
-            <p class="setting-note" id="ai-note"><span data-i18n="apiHint">Configure URLs and keys on the computer running T3.</span></p>
+              <details class="setting-details" id="priority-details">
+                <summary class="setting-summary">
+                  <span class="setting-summary-label" data-i18n="priorityOptions">Criteria & boosts</span>
+                  <span class="setting-summary-meta" id="priority-meta"></span>
+                </summary>
+                <div class="setting-panel">
+                  <p class="setting-note"><span data-i18n="priorityHint">Rank cards by urgency and project boosts.</span></p>
+                  <fieldset id="priority-fields">
+                    <label><span data-i18n="priorityUrl">Priority API URL</span>
+                      <input class="text-input" type="url" list="priority-approved-urls" autocomplete="off" id="priority-url" placeholder="https://example.org/v1" />
+                    </label>
+                    <datalist id="priority-approved-urls"></datalist>
+                    <label><span data-i18n="priorityModel">Priority model</span>
+                      <input class="text-input" list="priority-approved-models" id="priority-model" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="150" />
+                    </label>
+                    <datalist id="priority-approved-models"></datalist>
+                    <label><span data-i18n="priorityInstructions">Priority criteria</span>
+                      <textarea class="text-input setting-textarea" id="priority-instructions" rows="2" maxlength="1000" placeholder="Boost blocking bugs and open questions…" data-i18n-placeholder="priorityInstructionsPlaceholder"></textarea>
+                    </label>
+                    <div class="boost-group">
+                      <span class="boost-heading" data-i18n="priorityProjects">Project boosts (−20 to +20)</span>
+                      <div class="boost-list" id="priority-projects"></div>
+                    </div>
+                  </fieldset>
+                  <p class="setting-note" id="priority-note"><span data-i18n="priorityApiHint">Choose an approved provider. API keys stay on the computer running T3.</span></p>
+                </div>
+              </details>
+            </div>
             <p class="inline-error" id="ai-error" role="alert" hidden></p>
             <button type="submit" class="primary-button" id="settings-save"><span data-i18n="save">Save</span></button>
           </form>
@@ -214,6 +267,14 @@
             <button type="button" class="sheet-close" id="reader-close" aria-label="Close reader" data-i18n-aria-label="closeReader"></button>
           </div>
           <div class="markdown" id="reader-content"></div>
+        </dialog>
+
+        <dialog class="bottom-sheet" id="history-dialog" aria-labelledby="history-title">
+          <div class="sheet-header">
+            <h2 class="sheet-title" id="history-title"><span data-i18n="history">History</span></h2>
+            <button type="button" class="sheet-close" id="history-close" aria-label="Close history" data-i18n-aria-label="closeHistory"></button>
+          </div>
+          <div class="history-body" id="history-content"></div>
         </dialog>
 
         <dialog class="bottom-sheet" id="comment-dialog" aria-labelledby="comment-dialog-title">

@@ -182,6 +182,86 @@ const copy = {
     ru: 'Завершено в T3 без нового сообщения',
   },
   alreadyReviewed: { en: 'Already reviewed', ru: 'Уже обработано' },
+  summaryOptions: { en: 'Options', ru: 'Параметры' },
+  summaryInstructions: { en: 'Summary instructions', ru: 'Инструкции для пересказа' },
+  summaryInstructionsPlaceholder: {
+    en: 'Focus on what changed and next steps\u2026',
+    ru: 'Например: кратко суть и следующий шаг\u2026',
+  },
+  summaryOn: { en: 'On', ru: 'Вкл' },
+  summaryOff: { en: 'Off', ru: 'Выкл' },
+  grouping: { en: 'Smart grouping', ru: 'Умная группировка' },
+  groupingHint: {
+    en: 'Combine repeated updates from the same thread.',
+    ru: 'Объединять повторные обновления из одного треда.',
+  },
+  priority: { en: 'Smart priority', ru: 'Умный приоритет' },
+  priorityHint: {
+    en: 'Rank cards by urgency and project boosts.',
+    ru: 'Сортировать карточки по важности и приоритету проектов.',
+  },
+  priorityOptions: { en: 'Criteria & boosts', ru: 'Критерии и проекты' },
+  priorityUrl: { en: 'Priority API URL', ru: 'Адрес API приоритета' },
+  priorityModel: { en: 'Priority model', ru: 'Модель приоритета' },
+  priorityInstructions: { en: 'Priority criteria', ru: 'Критерии приоритета' },
+  priorityInstructionsPlaceholder: {
+    en: 'Boost blocking bugs and open questions\u2026',
+    ru: 'Например: повышать блокеры и открытые вопросы\u2026',
+  },
+  priorityProjects: {
+    en: 'Project boosts (\u221220 to +20)',
+    ru: 'Приоритет проектов (\u221220\u2026+20)',
+  },
+  noProjectsYet: {
+    en: 'Load events to adjust project boosts.',
+    ru: 'Загрузите ленту, чтобы настроить проекты.',
+  },
+  noPriorityProvider: {
+    en: 'No priority provider configured on the bridge.',
+    ru: 'Провайдер приоритета не настроен на бридже.',
+  },
+  priorityApiHint: {
+    en: 'Choose an approved provider. API keys stay on the computer running T3.',
+    ru: 'Выберите разрешённый провайдер. Ключи API остаются на компьютере с T3.',
+  },
+  priorityChooseUrl: {
+    en: 'Choose an approved priority provider URL.',
+    ru: 'Выберите разрешённый адрес провайдера приоритета.',
+  },
+  priorityModelRequired: {
+    en: 'Enter a valid priority model name.',
+    ru: 'Укажите корректное название модели приоритета.',
+  },
+  priorityBoostRange: {
+    en: 'Project boosts must be integers from \u221220 to 20.',
+    ru: 'Приоритет проекта \u2014 целое число от \u221220 до 20.',
+  },
+  providerDecisions: { en: 'Decisions API', ru: 'Decisions API' },
+  providerChat: { en: 'Chat API', ru: 'Chat API' },
+  unavailable: { en: 'Unavailable', ru: 'Недоступно' },
+  decreaseBoost: { en: 'Decrease boost', ru: 'Уменьшить приоритет' },
+  increaseBoost: { en: 'Increase boost', ru: 'Увеличить приоритет' },
+  boostFor: { en: 'Boost for', ru: 'Приоритет для' },
+  boostsCount: { en: 'boosts', ru: 'настр.' },
+  reasonUrgent: { en: 'Urgent', ru: 'Срочно' },
+  reasonBlocked: { en: 'Blocked', ru: 'Блокер' },
+  reasonRisk: { en: 'Risk', ru: 'Риск' },
+  reasonReview: { en: 'Review', ru: 'Ревью' },
+  reasonRoutine: { en: 'Routine', ru: 'Обычное' },
+  reasonQuestion: { en: 'Question', ru: 'Вопрос' },
+  reasonError: { en: 'Error', ru: 'Ошибка' },
+  priorityScore: { en: 'Priority', ru: 'Приоритет' },
+  history: { en: 'History', ru: 'История' },
+  historyLoading: { en: 'Loading history\u2026', ru: 'Загрузка истории\u2026' },
+  historyEmpty: {
+    en: 'No earlier updates for this thread.',
+    ru: 'Более ранних обновлений нет.',
+  },
+  historyFailed: {
+    en: 'Could not load history.',
+    ru: 'Не удалось загрузить историю.',
+  },
+  closeHistory: { en: 'Close history', ru: 'Закрыть историю' },
 };
 
 const storageKey = 't3-swipe-language';

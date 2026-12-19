@@ -258,11 +258,15 @@ export function snapshot(db, cfg, since, threadId = null) {
       (p) => p.snapshot?.state === 'open' && !p.snapshot.isDraft && p.snapshot.checksState === 'passing',
     );
     const status = run.status === 'failed' ? 'error' : pr ? 'pr_ready' : 'turn_completed';
+    const review = status === 'error' ? null : extractReview(t.pullRequests, pr);
+    const linked = review && t.pullRequests?.find((p) => p.number === review.number);
     let revision = run.run_id;
-    let stamp = run.completed_at;
+    const stamp = [run.completed_at, linked?.snapshot?.updatedAt, linked?.linkedAt]
+      .filter(Boolean)
+      .sort()
+      .at(-1);
     if (status === 'pr_ready') {
       revision += ':' + pr.number;
-      stamp = [pr.snapshot.updatedAt, pr.linkedAt, stamp].filter(Boolean).sort().at(-1);
     }
     if (!stamp || (!threadId && stamp < since)) continue;
 
@@ -277,10 +281,6 @@ export function snapshot(db, cfg, since, threadId = null) {
             .filter((p) => p.snapshot?.state === 'merged')
             .map((p) => keyFor(cfg.T3_ENVIRONMENT, id, 'pr_ready', run.run_id + ':' + p.number))
         : [];
-    const review =
-      status === 'pr_ready' || status === 'turn_completed'
-        ? extractReview(t.pullRequests, status === 'pr_ready' ? pr : null)
-        : null;
     events.push({
       thread: id,
       ...(threadId ? { mergedKeys, settled: t.settledOverride === 'settled' } : {}),

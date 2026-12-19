@@ -48,7 +48,7 @@ async function fixtureWorker(t) {
     BRIDGE_TOKEN: bridge,
     PASSCODE: owner,
   };
-  for (const file of ['0001', '0002', '0003'])
+  for (const file of ['0001', '0002', '0003', '0004'])
     for (const sql of readFileSync('worker/migrations/' + file + '.sql', 'utf8')
       .split(';')
       .filter((s) => s.trim()))
@@ -127,6 +127,9 @@ test('Private D1/R2 roundtrip and principal isolation', async (t) => {
   assert.deepEqual((await (await call('/api/bridge/actions', bridge)).json()).settings, {
     ...pref,
     urls: [endpoint],
+    summaryInstructions: '',
+    grouping: true,
+    priority: { enabled: false, model: '', url: '', instructions: '', projects: {}, providers: [] },
   });
   const ingest = '/api/bridge/events';
   assert.equal((await call(ingest, bridge, form({ ...data, url: 'javascript:alert(1)' }))).status, 400);
@@ -281,4 +284,196 @@ test('Private D1/R2 roundtrip and principal isolation', async (t) => {
   assert.ok((await tool('swipe_status', { id: notification.id })).dismissed);
   env.AUTH_MODE = 'access';
   assert.equal((await call('/api/events', owner)).status, 401);
+});
+
+test('Smart feed groups only updates from one thread, keeps questions, ranks before limit and caches by revision', async (t) => {
+  const { env, call } = await fixtureWorker(t);
+  const now = Date.now();
+  const post = async (row) => {
+    const r = await call(
+      '/api/bridge/events',
+      bridge,
+      form({
+        ...data,
+        subtitle: null,
+        ...row,
+        dedupe_key: crypto.randomUUID().replaceAll('-', '').repeat(2),
+        created_at: new Date(now - row.age * 3600000).toISOString(),
+      }),
+    );
+    assert.equal(r.status, 201);
+    return (await r.json()).id;
+  };
+  const old = await post({ status: 'error', age: 10, summary: 'Build failed.' });
+  const newest = await post({ age: 8, summary: 'Build is green and merged.' });
+  const other = await post({ age: 7, url: 'https://example.org/different', project: 'Other' });
+  const incident = await post({ age: 0, url: 'https://example.org/outage', status: 'error' });
+  const q = await post({ age: 1, status: 'pending_question' });
+  const second = await post({ age: 13, status: 'pending_question' });
+  const info = await post({ age: 2, interaction: { type: 'info', source: 'mcp', questions: [] } });
+  const events = async () => (await (await call('/api/events', owner)).json()).events;
+  const initial = await events();
+  assert.equal(initial.length, 6);
+  assert.equal(initial.find((e) => e.id === newest).historyCount, 1);
+  assert.ok(!initial.some((e) => e.id === old));
+  assert.deepEqual(
+    initial.slice(0, 3).map((e) => e.id),
+    [q, second, incident],
+  );
+  const historyPath = '/api/events/' + newest + '/history';
+  assert.equal((await call(historyPath, bridge)).status, 401);
+  const history = (await (await call(historyPath, owner)).json()).events;
+  assert.deepEqual(
+    history.map((e) => e.id),
+    [old],
+  );
+  assert.equal(history[0].summary, 'Build failed.');
+  assert.equal(history[0].url, data.url);
+  assert.ok(!('dedupe_key' in history[0]));
+  const api = '/api/bridge/insights';
+  const jobs = async () => await (await call(api, bridge)).json();
+  assert.equal((await call(api, owner)).status, 401);
+  assert.equal((await jobs()).jobs.length, 0);
+  const server = { url: 'https://example.org/v1beta', kind: 'decisions', model: 'priority' };
+  const pref = {
+    enabled: true,
+    url: 'https://example.org/v1',
+    model: 'short',
+    limit: 120,
+    grouping: true,
+    priority: {
+      enabled: true,
+      model: server.model,
+      url: server.url,
+      projects: {},
+      instructions: 'Urgent incidents first',
+    },
+  };
+  const save = async (data) => (await call('/api/settings', owner, data)).status;
+  assert.equal(await save(pref), 400);
+  await call('/api/bridge/providers', bridge, {
+    urls: [pref.url],
+    suggestion: 'short',
+    priorityProviders: [server],
+  });
+  assert.equal(await save({ ...pref, priority: { ...pref.priority, projects: { Other: 200 } } }), 400);
+  assert.equal(await save(pref), 200);
+  const batch = await jobs();
+  assert.equal(batch.jobs.length, 6);
+  assert.equal(batch.jobs.find((e) => e.id === q).summarize, false);
+  assert.equal(batch.jobs.find((e) => e.id === info).summarize, false);
+  assert.equal(batch.jobs.find((e) => e.id === newest).event.previous[0].summary, 'Build failed.');
+  const results = batch.jobs.map(({ id, revision, summarize }) => ({
+    id,
+    revision,
+    priority: {
+      score: id === incident ? 98 : id === other ? 84 : 10,
+      source: 'decisions',
+      confidence: 0.85,
+      reason: id === incident ? 'urgent' : 'routine',
+    },
+    ...(summarize ? { summary: { text: 'Changed.', source: 'model' } } : {}),
+  }));
+  const body = { keys: batch.keys, results };
+  assert.equal((await call(api, bridge, body)).status, 200);
+  assert.equal((await jobs()).jobs.length, 0);
+  const ranked = await events();
+  assert.equal(ranked[0].id, incident);
+  assert.equal(ranked.find((e) => e.id === newest).subtitle, 'Changed.');
+  assert.ok(
+    ranked.find((e) => e.id === second).priority.score > ranked.find((e) => e.id === q).priority.score,
+  );
+  assert.equal(await save({ ...pref, priority: { ...pref.priority, projects: { Other: 20 } } }), 200);
+  assert.equal((await events())[0].id, other);
+  assert.equal((await jobs()).jobs.length, 0);
+  assert.equal(
+    await save({ ...pref, priority: { ...pref.priority, instructions: 'Different rubric' } }),
+    200,
+  );
+  await call(api, bridge, body);
+  const fresh = await jobs();
+  assert.ok(fresh.jobs.every((e) => e.rate && !e.summarize));
+  assert.equal(fresh.jobs.length, 6);
+  assert.equal((await events()).find((e) => e.id === incident).priority.source, 'fallback');
+  assert.equal(
+    await save({
+      ...pref,
+      enabled: false,
+      grouping: false,
+      priority: { ...pref.priority, enabled: false },
+    }),
+    200,
+  );
+  const expanded = await events();
+  assert.equal(expanded.length, 7);
+  assert.ok(expanded.every((e) => !e.priority && !e.historyCount && !e.subtitle));
+  assert.ok(expanded.some((e) => e.id === old));
+  assert.equal((await jobs()).jobs.length, 0);
+});
+
+test('Insight jobs persist once, suppress stale work after PR changes and retry a provider failure later', async (t) => {
+  const { call, env } = await fixtureWorker(t);
+  const provider = { url: 'https://example.org/v1beta', model: 'ranker', kind: 'decisions' };
+  const control = async (path, body) => {
+    const res = await call(
+      '/api/bridge/' + path,
+      bridge,
+      typeof body === 'string' ? JSON.parse(body) : body,
+    );
+    assert.ok(res.ok, 'Bridge failed with ' + res.status);
+    return res.json();
+  };
+  await control('providers', {
+    urls: [],
+    suggestion: '',
+    priorityProviders: [provider],
+    priorityDefault: true,
+  });
+  const { id } = await control(
+    'events',
+    form({ ...data, review: { state: 'open', checks: 'pending' } }),
+  );
+  const initial = await control('insights');
+  assert.equal(initial.jobs[0].revision, 0);
+  assert.ok(initial.jobs[0].rate && !initial.jobs[0].summarize);
+  const update = {
+    id,
+    key: data.dedupe_key,
+    review: { state: 'merged', checks: 'passing' },
+    created_at: new Date().toISOString(),
+  };
+  assert.equal((await control('review', update)).updated, 1);
+  assert.equal((await control('review', update)).updated, 0);
+  await control('insights', { keys: initial.keys, results: [{ id, revision: 0, priority: null }] });
+  const changed = await control('insights');
+  assert.equal(changed.jobs[0].revision, 1);
+  assert.equal(changed.jobs[0].event.review.state, 'merged');
+  const { enrich } = await import('../bridge/enrich.js');
+  const cfg = {
+    PROJECTS: 'Sandbox',
+    DECISIONS_API_URL: provider.url,
+    DECISIONS_API_KEY: crypto.randomUUID(),
+  };
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  assert.equal(await enrich(control, cfg), 1);
+  assert.equal(await enrich(control, cfg), 0);
+  assert.equal(fetch.mock.calls.length, 1);
+  const first = async () => (await (await call('/api/events', owner)).json()).events[0];
+  assert.equal((await first()).priority.source, 'fallback');
+  await env.DB.prepare('UPDATE events SET priority_retry=unixepoch()-1').run();
+  fetch.mock.mockImplementation(async () =>
+    Response.json({
+      answers: Object.fromEntries(
+        ['urgency', 'production_impact', 'blockage', 'risk', 'completeness'].map((key) => [
+          key,
+          { score: key === 'completeness' ? 0 : 4, confidence: 0.95 },
+        ]),
+      ),
+    }),
+  );
+  assert.equal(await enrich(control, cfg), 1);
+  assert.equal((await first()).priority.score, 100);
+  assert.equal((await first()).priority.source, 'decisions');
+  assert.equal(await enrich(control, cfg), 0);
+  assert.equal(fetch.mock.calls.length, 2);
 });
