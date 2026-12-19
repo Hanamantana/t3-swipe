@@ -177,7 +177,8 @@ button:disabled {
   overflow-y: auto;
   overflow-x: hidden;
   scroll-snap-type: y mandatory;
-  overscroll-behavior-y: contain;
+  overscroll-behavior-y: none;
+  background: var(--bg-void);
   scrollbar-width: none;
 
 }
@@ -186,13 +187,13 @@ button:disabled {
   display: none;
 }
 
-.feed:focus {
-  outline: none;
-}
-
-.feed:focus-visible {
-  outline: 2px solid var(--ink-primary);
-  outline-offset: -2px;
+/* Keep the focus indicator off the scrolling surface. WebKit can reveal
+   fragments of an inset outline between painted tiles during fast flicks. */
+.feed, .feed:focus, .feed:focus-visible { outline: 0 none transparent; }
+.device-frame:has(.feed:focus-visible) .position-counter {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  color: var(--ink-primary);
 }
 
 /* ---------- Event card ---------- */
@@ -222,7 +223,7 @@ button:disabled {
   background: #121212;
   border-radius: 18px;
   overflow: hidden;
-  transform: translate3d(0,0,0);
+  isolation: isolate;
 }
 
 .card-gesture-layer.is-settling {
@@ -470,72 +471,51 @@ button:disabled {
   white-space: nowrap;
 }
 
-/* Delivery feedback banner */
-.delivery-banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 13px;
-  border-radius: 14px;
-  font-size: 0.85rem;
+/* A single scrim fades the cover and copy together, leaving the mark
+   centred on the image even when the description or screen height changes. */
+.card-gesture-layer[data-delivery]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: rgb(4 5 7 / 52%);
+  pointer-events: none;
+}
+
+.delivery-mark {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  color: #f5f5f5;
+  pointer-events: none;
+  --mark-size: clamp(52px, 9vh, 82px);
+}
+.delivery-mark svg {
+  width: var(--mark-size);
+  height: var(--mark-size);
+  max-height: 84%;
+  padding: calc(var(--mark-size) * .17);
+  border: 3px solid currentColor;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 28%);
+  stroke-width: 2.3;
+}
+.delivery-mark span {
+  position: absolute;
+  top: calc(50% + var(--mark-size) / 2 + 9px);
+  font-size: .9rem;
   font-weight: 560;
-  line-height: 1.35;
-  border: 1px solid var(--border-subtle);
-  background: rgba(16, 22, 31, 0.86);
-  color: var(--ink-primary);
+  text-shadow: 0 1px 5px #000;
 }
-
-.delivery-banner-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.delivery-banner-detail {
-  font-size: 0.78rem;
-  font-weight: 450;
-  color: var(--ink-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.delivery-banner[data-delivery="queued"] {
-  border-color: rgba(240, 180, 41, 0.42);
-  background: rgba(54, 41, 10, 0.74);
-  color: #ffe399;
-}
-
-.delivery-banner[data-delivery="delivered"] {
-  border-color: rgba(47, 191, 113, 0.42);
-  background: rgba(14, 48, 30, 0.78);
-  color: #b7f4d1;
-}
-
-.delivery-banner[data-delivery="dry_run"] {
-  border-color: rgba(96, 165, 250, 0.4);
-  background: rgba(16, 36, 62, 0.78);
-  color: #cde3ff;
-}
-
-.delivery-banner[data-delivery="skipped"] {
-  border-color: rgba(147, 160, 178, 0.34);
-  background: rgba(25, 32, 43, 0.82);
-  color: var(--ink-secondary);
-}
-
-.delivery-banner[data-delivery="failed"] {
-  border-color: rgba(240, 90, 90, 0.46);
-  background: rgba(58, 18, 22, 0.82);
-  color: #ffc7c7;
-}
-
-.delivery-banner[data-delivery="uncertain"] {
-  border-color: rgba(240, 180, 41, 0.48);
-  background: rgba(56, 36, 12, 0.82);
-  color: #ffe399;
-}
+.delivery-mark[data-icon="clock"] svg { padding: 0; border: none; stroke-width: 1.55; }
+[data-delivery="delivered"] .delivery-mark { color: #69e49a; }
+[data-delivery="skipped"] .delivery-mark { color: #ff8585; }
+[data-delivery="queued"] .delivery-mark { color: #ffcf75; }
+[data-delivery="dry_run"] .delivery-mark { color: #a2caff; }
+[data-delivery="failed"] .delivery-mark { color: #ff7777; }
+[data-delivery="uncertain"] .delivery-mark { color: #ffd38c; }
 
 /* Four thumb controls, kept outside the moving card. */
 .action-dock {
@@ -574,8 +554,6 @@ button:disabled {
   .card-content { padding-top: 10px; }
   .card-title { -webkit-line-clamp: 2; }
   .card-summary { max-height: 4.5em; }
-  .delivery-banner { padding: 5px 8px; }
-  .delivery-banner-detail { display: none; }
 }
 @media (max-height: 480px) {
   .card-content { max-height: 80%; overflow: auto; }

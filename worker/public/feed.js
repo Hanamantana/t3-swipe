@@ -245,6 +245,14 @@ function createIcon(name, size = 20) {
     );
   } else if (name === 'check') {
     svg.append(createSvgElement('polyline', { points: '20 6 9 17 4 12' }));
+  } else if (name === 'message-sent') {
+    svg.append(createSvgElement('path', {d:'M21 12a9 9 0 0 1-12 8.5L3 22l1.5-6A9 9 0 1 1 21 12ZM8 12l3 3 5-6'}));
+  } else if (name === 'trial') {
+    svg.append(createSvgElement('path', {d:'M9 3h6M10 3v6l-6 10q-1 2 2 2h12q3 0 2-2L14 9V3M7 14h10'}));
+  } else if (name === 'unknown') {
+    svg.append(createSvgElement('path', {d:'M7 8a5 5 0 1 1 8 4c-2 1.5-3 2-3 4M12 20h.01'}));
+  } else if (name === 'warning') {
+    svg.append(createSvgElement('path', {d:'M12 5v9M12 19h.01'}));
   } else if (name === 'edit') {
     svg.append(createSvgElement('path', {d:'M4 20h4L20 8l-4-4L4 16zM13 7l4 4'}));
   } else if (name === 'comment') {
@@ -613,42 +621,42 @@ function updateEmptyState() {
 
 /* ---------- Card rendering & in-place reconciliation ---------- */
 
-function createDeliveryBanner(event) {
-  const delivery = getEffectiveDelivery(event);
-  if (!delivery) return null;
-  const meta = DELIVERY_META[delivery];
-  const banner = document.createElement('div');
-  banner.className = 'delivery-banner';
-  banner.dataset.delivery = delivery;
-
-  const iconName =
-    delivery === 'delivered'
-      ? 'check'
-      : delivery === 'queued'
-        ? 'clock'
-        : delivery === 'skipped'
-          ? 'close'
-          : 'alert';
-  banner.append(createIcon(iconName, 18));
-
-  const textWrap = document.createElement('div');
-  textWrap.className = 'delivery-banner-text';
-
-  const label = document.createElement('span');
-  label.textContent = delivery === 'delivered' && (state.sessionDecisions.get(event.id)?.kind || event.decisionKind) === 'approve'
-    ? t('settled') : meta.label;
-  textWrap.append(label);
-
-  const detail = getEffectiveDecisionDetail(event);
-  if (detail) {
-    const detailEl = document.createElement('span');
-    detailEl.className = 'delivery-banner-detail';
-    detailEl.textContent = detail;
-    textWrap.append(detailEl);
+function updateDeliveryMark(ref, event, delivery) {
+  const kind = state.sessionDecisions.get(event.id)?.kind || event.decisionKind;
+  const key = delivery && delivery + '/' + kind;
+  if (key === ref.deliveryKey) return;
+  ref.deliveryKey = key;
+  ref.deliveryMark?.remove();
+  ref.deliveryMark = null;
+  if (!delivery) {
+    delete ref.gestureLayer.dataset.delivery;
+    return;
   }
 
-  banner.append(textWrap);
-  return banner;
+  const icon = {
+    queued: 'clock',
+    delivered: kind === 'comment' ? 'message-sent' : 'check',
+    skipped: 'close',
+    dry_run: 'trial',
+    failed: 'warning',
+    uncertain: 'unknown',
+  }[delivery];
+  const label = delivery === 'delivered' && kind === 'approve' ? t('settled') : DELIVERY_META[delivery].label;
+  const mark = document.createElement('div');
+  mark.className = 'delivery-mark';
+  mark.setAttribute('role', 'img');
+  mark.setAttribute('aria-label', [label, getEffectiveDecisionDetail(event)].filter(Boolean).join('. '));
+  mark.title = label;
+  mark.dataset.icon = icon;
+  mark.append(createIcon(icon, 40));
+  if (['failed', 'uncertain', 'dry_run'].includes(delivery)) {
+    const caption = document.createElement('span');
+    caption.textContent = label;
+    mark.append(caption);
+  }
+  ref.gestureLayer.dataset.delivery = delivery;
+  ref.mediaWrap.append(mark);
+  ref.deliveryMark = mark;
 }
 
 function updateCardContent(ref, event) {
@@ -696,18 +704,7 @@ function updateCardContent(ref, event) {
   // Refresh swipe reveal cue text
   ref.approveCueLabel.textContent = isQuestion ? t('reply') : isError ? t('comment') : t('settle');
 
-  // Refresh delivery banner in place
-  const nextBanner = createDeliveryBanner(event);
-  if (ref.deliveryBanner && nextBanner) {
-    ref.deliveryBanner.replaceWith(nextBanner);
-    ref.deliveryBanner = nextBanner;
-  } else if (ref.deliveryBanner && !nextBanner) {
-    ref.deliveryBanner.remove();
-    ref.deliveryBanner = null;
-  } else if (!ref.deliveryBanner && nextBanner) {
-    ref.contentEl.append(nextBanner);
-    ref.deliveryBanner = nextBanner;
-  }
+  updateDeliveryMark(ref, event, delivery);
 
   // Refresh media only if URL changed
   if (ref.currentMediaUrl !== event.media_url) {
@@ -964,7 +961,7 @@ function buildCardElement(event) {
     linkEl,
     timeEl,
     approveCueLabel,
-    deliveryBanner: null,
+    deliveryMark: null,
     laterBtn,
     skipBtn,
     primaryBtn,
@@ -1328,8 +1325,7 @@ async function handleAction(event, kind, text, { animateDirection = null } = {})
       updateCardContent(ref, event);
     }
 
-    const meta = DELIVERY_META[delivery];
-    showToast(meta.label, meta.tone === 'info' ? 'neutral' : meta.tone);
+    announce(DELIVERY_META[delivery].label);
 
     if (delivery === 'queued' || COMPLETED_DELIVERIES.has(delivery)) {
       window.setTimeout(() => {

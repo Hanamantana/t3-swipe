@@ -219,6 +219,53 @@ try {
   await page.waitForSelector('.card-summary');
   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
   console.log('Touch gestures and pending input OK', actions);
+  // A keyboard focus ring on the scroller used to show as white seams between cards.
+  await page.keyboard.press('Tab');
+  await page.focus('#feed');
+  assert.equal(await page.locator('#feed').evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+  const measuredCard = () => page.locator('.event-card').first().evaluate(root => {
+    const rect = selector => root.querySelector(selector)?.getBoundingClientRect();
+    const media = rect('.card-media-wrap');
+    const icon = rect('.delivery-mark svg');
+    return {
+      height: media.height,
+      title: rect('.card-title').top,
+      centered: !!icon && Math.abs(icon.y + icon.height / 2 - media.y - media.height / 2) < 1 &&
+        Math.abs(icon.x + icon.width / 2 - media.x - media.width / 2) < 1,
+      dimmed: getComputedStyle(root.querySelector('.card-gesture-layer'), '::after').content !== 'none',
+    };
+  });
+  const events = Array.from({length: 42}, (_,index)=>({...card,id:String(index),status:'turn_completed',
+    title:'Review mobile navigation', summary:'Swipe decisions are ready for review.', decision_kind:'approve'}));
+  await page.route('**/api/events', route=>route.fulfill({json:{events}}));
+  const refresh = async () => {
+    await page.click('#refresh-button');
+    await page.waitForSelector('#refresh-button:not(.is-spinning)');
+    await page.evaluate(()=>document.querySelector('#toast-region').replaceChildren());
+  };
+  await refresh();
+  const original = await measuredCard();
+  assert.equal(original.dimmed, false);
+  for (const [delivery, icon] of Object.entries({
+    queued:'clock', delivered:'check', skipped:'close', dry_run:'trial', failed:'warning', uncertain:'unknown',
+  })) {
+    events[0].delivery = delivery;
+    await refresh();
+    const badge = page.locator('.delivery-mark').first();
+    assert.equal(await badge.getAttribute('data-icon'), icon);
+    assert.deepEqual(await measuredCard(),{...original, dimmed:true, centered:true});
+    if (delivery === 'delivered' && process.env.UI_MARK_SCREENSHOT) {
+      await page.screenshot({path:process.env.UI_MARK_SCREENSHOT});
+    }
+  }
+  assert.equal(await page.locator('.delivery-banner').count(),0);
+  await page.focus('#feed');
+  for (const index of [12, 20, 32, 41, 0]) {
+    await page.locator('#feed').evaluate((feed, i) => feed.scrollTop = feed.clientHeight * i,index);
+    await at(index);
+    assert.equal(await page.locator('#feed').evaluate(el => getComputedStyle(el).outlineWidth),'0px');
+  }
+  console.log('42 cards, focus, status overlays and stable card geometry OK');
 } finally {
   await b.close();
 }
