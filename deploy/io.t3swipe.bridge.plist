@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>io.t3swipe.bridge</string>
+  <key>Umask</key><integer>63</integer>
   <key>WorkingDirectory</key><string>@ROOT@</string>
   <key>ProgramArguments</key>
   <array>

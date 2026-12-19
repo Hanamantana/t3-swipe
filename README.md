@@ -4,7 +4,9 @@
 
 English | [Русский](README.ru.md)
 
-A mobile feed for [T3 Code](https://t3.codes). Review results, answer questions and settle finished threads. Swipe vertically to browse cards. The four buttons below a card work from left to right.
+T3 Swipe is an independent mobile companion for [T3 Code](https://t3.codes). It is not affiliated with the T3 Code team.
+
+Review results, answer questions and settle finished threads. Swipe vertically to browse cards. The four buttons below a card work from left to right.
 
 | Button | Action |
 | --- | --- |
@@ -62,6 +64,8 @@ T3 Code ← thread.settle / t3 thread send ← bridge ← D1 ← Worker ← PWA
 
 Requirements: Node.js `>=24.14` (with `node:sqlite`), npm, a running T3 Code instance with SQLite v2 and a CLI whose `t3 thread send --help` supports reading messages from stdin via `-`, and a Cloudflare account with Workers, D1, and R2 enabled.
 
+Tested with T3 Code CLI `v0.1.18-nightly.20261219.6465`. Older builds may have different SQLite projections or local protocol support. Check `t3 auth session issue --help` for the `orchestration:read` and `orchestration:operate` scopes used for answers and Settle. Run `npm run check` before starting sync on a new T3 build.
+
 ### 1. Create resources
 
 Run these commands from the repository root. You can substitute your own resource names.
@@ -93,6 +97,8 @@ Keep `AUTH_MODE = "access"` in `[vars]`. Set `ACCESS_TEAM_DOMAIN` (team domain w
 
 **Passcode mode.** Without Access, set `AUTH_MODE = "passcode"`. The PWA shell is served publicly; the owner API and images require a separate `PASSCODE` of at least 16 random characters that differs from `BRIDGE_TOKEN`. The code is stored only in the tab's `sessionStorage`. Configure rate limiting in Cloudflare if exposing the Worker on a public domain.
 
+If your rate limit applies only to a custom domain, set `workers_dev = false` at the top level of the Wrangler config. Use the custom domain as `WORKER_URL` so all clients go through the same policy.
+
 ### 3. Deploy Worker and set secrets
 
 ```sh
@@ -112,7 +118,7 @@ JS
 sed -n 's/^BRIDGE_TOKEN=//p' .env | npx wrangler secret put BRIDGE_TOKEN -c wrangler.local.toml
 ```
 
-For passcode mode only, run `npx wrangler secret put PASSCODE -c wrangler.local.toml` and enter the code from your password manager. Verify health with `curl -i "$WORKER_URL/health"` (expects HTTP `200`).
+For passcode mode only, run `npx wrangler secret put PASSCODE -c wrangler.local.toml` and enter the code from your password manager. Verify health with `curl -i "$(node --env-file=.env -p 'process.env.WORKER_URL')/health"` (expects HTTP `200`).
 
 ### 4. Configure and test the bridge
 
@@ -121,6 +127,7 @@ Fill in `.env`. For background services, set `T3_BIN` to the absolute path retur
 | Variable | Behavior |
 | --- | --- |
 | `PROJECTS` | Comma-separated exact project titles. Empty blocks startup. Use `*` only to opt into all projects |
+| `STATE_DIR` | Dedicated local directory owned by your user, default `~/.config/t3-swipe`. Use the same path for MCP. Avoid symlinks and shared directories. Keep screenshots in a separate directory |
 | `DRY_RUN` | Only `false` enables sending and settling. The default `true` uploads cards and acknowledges commands as dry runs |
 | `T3_HOME` | Directory containing `userdata/statev2.sqlite` and `userdata/environment-id` (default `~/.t3`). Passed via `--base-dir` when set |
 | `T3_LINK_PREFIX` | Optional HTTPS prefix before the thread ID, including trailing slash. Leave empty for `https://app.t3.codes/threads/<environment>/<thread>` (Universal Links) |

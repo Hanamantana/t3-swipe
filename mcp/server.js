@@ -22,7 +22,14 @@ const commonFields = {
   summary: z.string().trim().max(LIMITS.summary).describe('Card summary text (max 2000 chars)'),
   project: z.string().trim().min(1).max(LIMITS.project).describe('Project name'),
   branch: z.string().trim().max(LIMITS.branch).optional().describe('Optional git branch name'),
-  url: z.string().trim().max(LIMITS.url).optional().describe('Optional HTTPS URL, preferably https://app.t3.codes/threads/<environment>/<thread> with each ID URL-encoded'),
+  url: z
+    .string()
+    .trim()
+    .max(LIMITS.url)
+    .optional()
+    .describe(
+      'Optional HTTPS URL, preferably https://app.t3.codes/threads/<environment>/<thread> with each ID URL-encoded',
+    ),
   idempotency_key: z
     .string()
     .trim()
@@ -115,6 +122,7 @@ export function createSwipeMcpServer({
   mediaRoot = process.env.MCP_MEDIA_ROOT,
 } = {}) {
   if (!outbox) throw new Error('outbox instance is required');
+  const stateDir = outbox.stateDir || defaultStateDir();
   const ns = normalizeClientId(clientId);
   const mediaGuide = mediaRoot
     ? ' Place the files under ' + resolve(mediaRoot) + ' and provide relative paths.'
@@ -220,7 +228,7 @@ export function createSwipeMcpServer({
         const replay = maybeReplay(args.idempotency_key);
         if (replay) return replay;
 
-        const media = loadAttachments([args.left.path, args.right.path], mediaRoot);
+        const media = loadAttachments([args.left.path, args.right.path], mediaRoot, stateDir);
         const dedupeKey = resolveDedupeKey(ns, args.idempotency_key);
         const event = buildBaseEvent({
           dedupeKey,
@@ -300,7 +308,7 @@ export function createSwipeMcpServer({
         const replay = maybeReplay(args.idempotency_key);
         if (replay) return replay;
 
-        const media = loadAttachments(args.screenshots, mediaRoot);
+        const media = loadAttachments(args.screenshots, mediaRoot, stateDir);
         const dedupeKey = resolveDedupeKey(ns, args.idempotency_key);
         const event = buildBaseEvent({
           dedupeKey,

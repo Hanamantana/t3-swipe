@@ -1,6 +1,9 @@
 .env*
 !.env.example
 *.local.*
+wrangler.toml
+wrangler.json
+wrangler.jsonc
 *.sqlite*
 *.db*
 *.log

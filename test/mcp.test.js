@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 
 import { join, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { loadAttachments } from '../mcp/media.js';
@@ -98,6 +99,23 @@ test('maskLog redacts tokens, emails, and long opaque strings', () => {
   );
   assert.doesNotMatch(out, /supersecret|abc123|xyz999|dev@example\.com|AAAA/);
   assert.match(out, /\[redacted\]/);
+});
+
+test('attachments require a dedicated root separated from agent and database files', (t) => {
+  const base = makeTempDir();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const state = join(base, 'state');
+  const nested = join(state, 'images');
+  const media = join(base, 'screenshots');
+  const alias = join(base, 'alias');
+  mkdirSync(nested, { recursive: true });
+  mkdirSync(media);
+  symlinkSync(state, alias, 'dir');
+  writeFileSync(join(media, 'safe.png'), TINY_PNG);
+  for (const dir of ['/', homedir(), process.cwd(), base, state, nested, alias, join(alias, 'images')]) {
+    assert.throws(() => loadAttachments(['safe.png'], dir, state), /MCP_MEDIA_ROOT/);
+  }
+  assert.equal(loadAttachments(['safe.png'], media, state).length, 1);
 });
 
 test('attachment safety rejects escapes, symlinks, hardlinks, SVG, remote URLs, mismatches, and oversize', (t) => {

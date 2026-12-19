@@ -1,12 +1,10 @@
 import { webLink } from '../worker/public/thread-links.js';
-import { openOutbox } from '../mcp/outbox.js';
+import { defaultStateDir, openOutbox } from '../mcp/outbox.js';
 import { questionFingerprint } from './questions.js';
 import { endpoints } from './summarize.js';
 import { priorityProviders } from './priority.js';
 import { enrich } from './enrich.js';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { mkdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openSource, snapshot, pendingQuestionContext } from './source.js';
@@ -129,8 +127,7 @@ async function run(cfg) {
   const backfill = Number(cfg.BACKFILL_MINUTES || 30) * 60000;
   if (!Number.isFinite(interval) || interval < 5000 || !Number.isFinite(backfill) || backfill < 0)
     throw Error('Invalid interval');
-  const dir = cfg.STATE_DIR || join(homedir(), '.config', 't3-swipe');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dir = defaultStateDir(cfg);
   const db = openSource(cfg);
   const state = journal(join(dir, 'bridge.sqlite'));
   const outbox = openOutbox(dir);

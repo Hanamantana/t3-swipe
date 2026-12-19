@@ -17,6 +17,8 @@
 | `MCP_MEDIA_ROOT` | _(unset)_ | Explicit root directory for local screenshot attachments. Required whenever a tool attaches images; if unset, attachment calls fail cleanly. |
 | `MCP_CLIENT_ID` | `default` | Optional client namespace (`1–64` chars of `[A-Za-z0-9._-]`). Scopes `idempotency_key` hashing and `swipe_status` lookups so multiple clients can share one outbox without colliding or reading each other's cards. |
 
+Use a dedicated, non-symlink directory for screenshots. The server rejects the filesystem root, your home or current working directory, their parents, and directories that overlap with `STATE_DIR`. The tool descriptions include the absolute attachment directory to tell the agent where to save screenshots. Clients may send that path to their model provider. Choose a neutral directory name, or leave `MCP_MEDIA_ROOT` unset to disable attachments.
+
 Logs are written **only to `stderr`** with tokens, credentials, emails, and long opaque strings redacted. `stdout` carries MCP stdio JSON-RPC frames exclusively.
 
 ## Client Configuration

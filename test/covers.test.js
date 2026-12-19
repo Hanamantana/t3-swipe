@@ -216,6 +216,7 @@ test('makeCover calls OpenAI Images REST when opted in, sends no thread data, an
       assert.equal(captured.length, 1);
       assert.equal(captured[0].url, 'https://api.openai.com/v1/images/generations');
       assert.equal(captured[0].init.method, 'POST');
+      assert.equal(captured[0].init.redirect, 'error');
       assert.equal(captured[0].init.headers.Authorization, 'Bearer '+mockKey);
       assert.ok(captured[0].init.signal instanceof AbortSignal);
 

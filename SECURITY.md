@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Use GitHub’s private vulnerability reporting option if it is available. Otherwise, contact the maintainer privately to agree on a secure channel. Keep credentials, private thread content and sensitive reproduction steps out of public issues, pull requests and screenshots.
+Open **Security → Advisories → Report a vulnerability** on GitHub to send a private report. If the form is unavailable, contact the maintainer privately to agree on a secure channel. Keep credentials, private thread content and sensitive reproduction steps out of public issues, pull requests and screenshots.
 
 ## Supported versions
 
@@ -18,6 +18,7 @@ Security fixes target the current `main` branch.
 - **Safe defaults.** `wrangler.toml.example` sets `AUTH_MODE = "access"` and `preview_urls = false`. `.env.example` sets `DRY_RUN=true`, empty `PROJECTS` (blocks startup), empty `SKIP_TEXT` (skips locally), and `T3_SWIPE_AI_COVERS=false`. AI summaries are disabled by default.
 - **Data minimization and redaction limits.** The bridge strips fenced code blocks and redacts common secret patterns before upload, but pattern-based redaction cannot guarantee removal of all sensitive content. Select `PROJECTS` carefully because their summaries are stored in Cloudflare D1 (and optionally sent to configured `SUMMARY_API_URLS`).
 - **Browser hardening.** The Worker enforces CSP headers (`default-src 'self'`, `frame-ancestors 'none'`, `base-uri 'none'`, `object-src 'none'`), `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`. Media responses use `default-src 'none'; sandbox` and `cache-control: private, no-store`. Rendered Markdown constructs only allowlisted elements, never parses raw HTML, never loads remote images, and converts legacy thread links to HTTPS and allows only HTTP(S) links without embedded credentials.
+- **Local storage.** Point `STATE_DIR` at a dedicated directory owned by the bridge user. The bridge and MCP restrict the directory to `0700` and their SQLite files to `0600`. Keep screenshot files outside that directory. The MCP tool descriptions can expose the configured screenshot directory to the model provider.
 - **Local delivery safety.** Actions are verified against the local `bridge.sqlite` journal and re-checked against the current project and turn before invoking T3. A short race window remains because the CLI does not atomically bind sends to a thread revision. Interrupted deliveries become `uncertain` and are never automatically replayed.
 - **Settlement.** The bridge issues a short-lived session scoped to orchestration read and operate, sends `thread.settle` over loopback only and revokes the session. Protect local access to your T3 account and configuration.
 - **Credential storage.** Keep `.env`, `.dev.vars`, `wrangler.local.toml`, and `~/.config/t3-swipe/bridge.env` at mode `600` (`700` for state directories). Keep `SUMMARY_API_KEY*` and `OPENAI_API_KEY` strictly on the bridge host; only summary base URLs and the suggested model name are published to D1. Do not embed credentials, query parameters, or fragments in summary API URLs.

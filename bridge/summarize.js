@@ -1,3 +1,4 @@
+import { redactPrivateKeys, redactSecrets } from '../shared/redaction.js';
 import { lexer } from 'marked';
 import { cleanSummary } from './text.js';
 
@@ -54,8 +55,6 @@ const ALLOWED_REVIEW_DECISIONS = new Set([
 
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 const INLINE_FENCE_RE = /`{3,}[\s\S]*?(?:`{3,}|$)/g;
-const PEM_KEY_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi;
 const SCRIPT_STYLE_RE = /<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
 const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
 const AUTOLINK_RE = /<(?:https?|ftp|ssh|git|file|ws|wss|mailto|tel|data):[^>]*>/gi;
@@ -65,18 +64,10 @@ const MD_IMAGE_RE = /!\[(?:[^[\]]|\[[^[\]]*\])*\]\((?:[^()\n]|\([^()\n]*\))*(?:\
 const MD_LINK_RE = /\[((?:[^[\]]|\[[^[\]]*\])*)\]\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)/g;
 const BARE_URL_RE = /\b(?:https?|ftp|ssh|git|file|ws|wss|mailto|tel|data):[^\s<>()[\]"'`,;]+/gi;
 const WWW_URL_RE = /\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s<>()[\]"'`,;]*)?/gi;
-const EMAIL_RE = /\b(?:mailto:)?[^\s@|()<>[\]`'"]+@[^\s@|()<>[\]`'"]+\.[^\s@|()<>[\]`'",;:.]+/gi;
-const AUTH_HEADER_RE =
-  /\b(?:authorization\s*[:=]\s*(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]+|bearer\s+(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{8,}|bearer\s+[A-Za-z0-9._~+/=-]{16,})\b/gi;
-const SECRET_KV_RE =
-  /[\w.-]*(?:pass(?:word|phrase|code)|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?token|cookie|session[_-]?id)\s*[:=]\s*["']?[^\s"'`,;]+["']?/gi;
-const TOKEN_PREFIX_RE =
-  /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g;
 const LABELED_ID_RE =
   /\b(?:thread|run|request|event|card|message|session|trace|span|node|dedupe|correlation|account|user|org|team|project)[_-]?(?:id|key)\s*[:=]\s*["']?[A-Za-z0-9._:-]+["']?/gi;
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const LONG_HEX_RE = /\b[0-9a-f]{24,}\b/gi;
-const LONG_TOKEN_RE = /\b[A-Za-z0-9_-]{32,}\b/g;
 const WIN_PATH_RE = /\b[A-Za-z]:\\(?:[^\s\\/:*?"<>|]+\\)*[^\s\\/:*?"<>|]*/g;
 const UNIX_PATH_RE = /(^|[\s([{"'`])(?:~\/|\/[A-Za-z0-9._-]+\/)[A-Za-z0-9._/-]*(?::\d+(?::\d+)?)?/g;
 const DOT_PATH_RE = /(^|[\s([{"'`])\.\.?\/[A-Za-z0-9._/-]+(?::\d+(?::\d+)?)?/g;
@@ -140,17 +131,10 @@ function plainText(tokens) {
 }
 
 function scrubSensitive(text) {
-  return text
-    .replace(BARE_URL_RE, ' ')
-    .replace(WWW_URL_RE, ' ')
-    .replace(EMAIL_RE, '[redacted]')
-    .replace(AUTH_HEADER_RE, '[redacted]')
-    .replace(SECRET_KV_RE, '[redacted]')
-    .replace(TOKEN_PREFIX_RE, '[redacted]')
+  return redactSecrets(text.replace(BARE_URL_RE, ' ').replace(WWW_URL_RE, ' '), { prose: true })
     .replace(LABELED_ID_RE, ' ')
     .replace(UUID_RE, ' ')
     .replace(LONG_HEX_RE, ' ')
-    .replace(LONG_TOKEN_RE, '[redacted]')
     .replace(WIN_PATH_RE, ' ')
     .replace(UNIX_PATH_RE, '$1')
     .replace(DOT_PATH_RE, '$1')
@@ -169,8 +153,7 @@ function collapseWhitespace(text) {
 
 export function sanitizeText(value) {
   if (typeof value !== 'string' || !value) return '';
-  const pre = stripFencedCode(value.replace(/\r\n?/g, '\n').replace(CONTROL_CHARS_RE, ''))
-    .replace(PEM_KEY_RE, ' [redacted] ')
+  const pre = redactPrivateKeys(stripFencedCode(value.replace(/\r\n?/g, '\n').replace(CONTROL_CHARS_RE, '')))
     .replace(SCRIPT_STYLE_RE, ' ')
     .replace(HTML_COMMENT_RE, ' ')
     .replace(AUTOLINK_RE, ' ')

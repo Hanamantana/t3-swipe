@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { LIMITS } from './validate.js';
 
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -59,7 +60,12 @@ function detectMime(bytes) {
   throw new Error('Unsupported image format; only PNG, JPEG, and WebP are allowed');
 }
 
-function resolveMediaRoot(mediaRoot) {
+function contains(dir, target) {
+  const rel = relative(dir, target);
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function resolveMediaRoot(mediaRoot, stateDir) {
   if (typeof mediaRoot !== 'string' || !mediaRoot.trim()) {
     throw new Error('MCP_MEDIA_ROOT must be set to use attachments');
   }
@@ -71,9 +77,19 @@ function resolveMediaRoot(mediaRoot) {
   } catch {
     throw new Error('MCP_MEDIA_ROOT does not exist or is not accessible');
   }
-  const stat = lstatSync(rootReal);
-  if (!stat.isDirectory()) {
-    throw new Error('MCP_MEDIA_ROOT must be a directory');
+  if (!lstatSync(resolve(trimmed)).isDirectory()) {
+    throw new Error('MCP_MEDIA_ROOT must be a directory, not a symlink');
+  }
+  // Resolve aliases before comparing. The MCP server opens the state directory first.
+  const state = stateDir && realpathSync(stateDir);
+  if (
+    contains(rootReal, realpathSync(homedir())) ||
+    contains(rootReal, realpathSync(process.cwd())) ||
+    (state && (contains(rootReal, state) || contains(state, rootReal)))
+  ) {
+    throw new Error(
+      'Use a dedicated MCP_MEDIA_ROOT separate from STATE_DIR, home and working directory',
+    );
   }
   return rootReal;
 }
@@ -176,12 +192,16 @@ function readRegularFileSafely(filePath, expectedMime) {
   }
 }
 
-export function loadAttachments(rawPaths, mediaRoot = process.env.MCP_MEDIA_ROOT) {
+export function loadAttachments(
+  rawPaths,
+  mediaRoot = process.env.MCP_MEDIA_ROOT,
+  stateDir = process.env.STATE_DIR,
+) {
   if (!Array.isArray(rawPaths) || rawPaths.length === 0) return [];
   if (rawPaths.length > LIMITS.mediaCount) {
     throw new Error(`At most ${LIMITS.mediaCount} attachments are allowed`);
   }
-  const rootReal = resolveMediaRoot(mediaRoot);
+  const rootReal = resolveMediaRoot(mediaRoot, stateDir);
   const items = [];
   let totalBytes = 0;
 

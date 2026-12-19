@@ -1330,6 +1330,7 @@ export async function makeCover(event, env = process.env) {
 
     const fetchPromise = globalThis.fetch(OPENAI_IMAGES_URL, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',

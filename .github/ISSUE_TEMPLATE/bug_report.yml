@@ -4,6 +4,8 @@ body:
   - type: markdown
     attributes:
       value: |
+        For security reports, use **Security → Advisories → Report a vulnerability** instead of opening an issue.
+
         > **Warning:** Do not include credentials, tokens, passcodes, private domains, `.env` or `wrangler.local.toml` contents, or private T3 thread/project data. Redact logs and screenshots before posting.
 
   - type: textarea

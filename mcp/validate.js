@@ -1,3 +1,4 @@
+import { redactSecrets } from '../shared/redaction.js';
 import { webLink } from '../worker/public/thread-links.js';
 import { createHash } from 'node:crypto';
 
@@ -27,14 +28,9 @@ export const LIMITS = Object.freeze({
 export const HEX64_RE = /^[0-9a-f]{64}$/;
 export const EVENT_TYPES = Object.freeze(['decision', 'choice', 'compare', 'review', 'info']);
 const CLIENT_ID_RE = /^[A-Za-z0-9._-]+$/;
-const REDACT_RE =
-  /((?:bearer\s+|[\w-]*(?:pass(?:word|code)|secret|token|api[_-]?key)\s*[:=]\s*)\S+)|(?:mailto:)?[^\s@|()<>[\]`'"]+@[^\s@|()<>[\]`'"]+\.[^\s@|()<>[\]`'",;:.]+|[\w-]{32,}/gi;
 
 export function maskLog(value) {
-  return String(value ?? '')
-    .replace(/\r?\n/g, ' ')
-    .replace(REDACT_RE, '[redacted]')
-    .slice(0, 300);
+  return redactSecrets(String(value ?? '')).replace(/[\r\n]+/g, ' ').slice(0, 300);
 }
 
 export function normalizeClientId(raw) {

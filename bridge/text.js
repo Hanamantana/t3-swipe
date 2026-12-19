@@ -1,6 +1,6 @@
+import { redactSecrets } from '../shared/redaction.js';
+
 const SUMMARY_MAX = 700;
-const REDACT_RE =
-  /((?:bearer\s+|[\w-]*(?:pass(?:word|code)|secret|token|api[_-]?key)\s*[:=]\s*)\S+)|(?:mailto:)?[^\s@|()<>[\]`'"]+@[^\s@|()<>[\]`'"]+\.[^\s@|()<>[\]`'",;:.]+|[\w-]{32,}/gi;
 const LINK_RE = /!?\[(?:[^[\]]|\[[^[\]]*\])*\]\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)/g;
 
 function normalizeNewlines(value) {
@@ -32,45 +32,6 @@ function stripFencedCode(text) {
     const end = offset + match.length;
     const hasAfter = end < source.length && source[end] !== '\n';
     return `${hasBefore ? ' ' : ''}[…]${hasAfter ? ' ' : ''}`;
-  });
-}
-
-function countChar(text, ch) {
-  let count = 0;
-  for (const c of text) {
-    if (c === ch) count++;
-  }
-  return count;
-}
-
-function hasUnclosedParen(text) {
-  let depth = 0;
-  for (const c of text) {
-    if (c === '(') depth++;
-    else if (c === ')' && depth > 0) depth--;
-  }
-  return depth > 0;
-}
-
-function redact(text) {
-  return text.replace(REDACT_RE, (_match, cred, offset, source) => {
-    if (!cred) return '[redacted]';
-    const lineStart = source.lastIndexOf('\n', offset - 1) + 1;
-    const before = source.slice(lineStart, offset);
-    let suffix = '';
-    while (cred.length > 0) {
-      const last = cred.at(-1);
-      if (last === '`' && countChar(before, '`') % 2 === 1) {
-        suffix = '`' + suffix;
-        cred = cred.slice(0, -1);
-      } else if (last === ')' && hasUnclosedParen(before)) {
-        suffix = ')' + suffix;
-        cred = cred.slice(0, -1);
-      } else {
-        break;
-      }
-    }
-    return `[redacted]${suffix}`;
   });
 }
 
@@ -154,7 +115,7 @@ function truncateSummary(text, max) {
 }
 
 export function cleanSummary(value, max = SUMMARY_MAX) {
-  const cleaned = redact(stripFencedCode(normalizeNewlines(value)))
+  const cleaned = redactSecrets(stripFencedCode(normalizeNewlines(value)))
     .replace(/[ \t]+$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .replace(/^\n+|\n+$/g, '');
@@ -162,7 +123,7 @@ export function cleanSummary(value, max = SUMMARY_MAX) {
 }
 
 export function cleanLine(value, max) {
-  return redact(stripFencedCode(normalizeNewlines(value)))
+  return redactSecrets(stripFencedCode(normalizeNewlines(value)))
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, max);

@@ -1,28 +1,13 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { openStateDatabase } from '../bridge/storage.js';
 import { HEX64_RE, LIMITS, normalizeClientId, validateEvent, validateResult } from './validate.js';
 
 export const OUTBOX_DB_NAME = 'mcp-outbox.sqlite';
 const BUSY_TIMEOUT_MS = 5000;
 
-export function defaultStateDir() {
-  return process.env.STATE_DIR?.trim() || join(homedir(), '.config', 't3-swipe');
-}
-
-function tightenFileMode(path) {
-  try {
-    if (!existsSync(path)) return;
-    const st = lstatSync(path);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new Error('Outbox database file must be a regular non-symlink file');
-    }
-    chmodSync(path, 0o600);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return;
-    throw err;
-  }
+export function defaultStateDir(env = process.env) {
+  return env.STATE_DIR?.trim() || join(homedir(), '.config', 't3-swipe');
 }
 
 function assertMediaArray(media) {
@@ -94,42 +79,13 @@ export function openOutbox(stateDir = defaultStateDir()) {
   const dir = resolve(stateDir.trim());
   const dbPath = join(dir, OUTBOX_DB_NAME);
 
-  const prevUmask = process.umask(0o077);
-  let db;
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (lstatSync(dir).isSymbolicLink()) throw new Error('Use a dedicated, non-symlink STATE_DIR');
-    if (dir === resolve('/') || dir === homedir() || dir === process.cwd())
-      throw new Error('Use a dedicated STATE_DIR');
-    chmodSync(dir, 0o700);
-
-    if (existsSync(dbPath)) {
-      const st = lstatSync(dbPath);
-      if (st.isSymbolicLink() || !st.isFile()) {
-        throw new Error('Outbox database file must be a regular non-symlink file');
-      }
-    }
-
-    db = new DatabaseSync(dbPath, { timeout: BUSY_TIMEOUT_MS });
+  const db = openStateDatabase(dbPath, BUSY_TIMEOUT_MS, (db) => {
     db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA synchronous = FULL;');
     db.exec('PRAGMA foreign_keys = ON;');
     initSchema(db);
-
-    tightenFileMode(dbPath);
-    tightenFileMode(`${dbPath}-wal`);
-    tightenFileMode(`${dbPath}-shm`);
-  } catch (err) {
-    try {
-      db?.close();
-    } catch {
-      // Ignore close errors during failed initialization.
-    }
-    throw err;
-  } finally {
-    process.umask(prevUmask);
-  }
+  });
 
   let closed = false;
   const ensureOpen = () => {
@@ -303,6 +259,7 @@ export function openOutbox(stateDir = defaultStateDir()) {
   }
 
   return {
+    stateDir: dir,
     pending,
     markUploaded,
     resolve: resolveItem,

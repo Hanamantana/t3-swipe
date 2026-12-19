@@ -1,17 +1,17 @@
 import { respondUserInput, settleThread } from './settle.js';
-import { DatabaseSync } from 'node:sqlite';
+import { openStateDatabase } from './storage.js';
 import { spawnSync } from 'node:child_process';
 import { pendingQuestionContext, snapshot } from './source.js';
 import { buildNativeAnswers, questionFingerprint } from './questions.js';
 
 export function journal(path) {
-  const db = new DatabaseSync(path, { timeout: 3000 });
-  db.exec(`CREATE TABLE IF NOT EXISTS sent (key TEXT PRIMARY KEY,thread TEXT NOT NULL,card TEXT UNIQUE NOT NULL);
+  return openStateDatabase(path, 3000, (db) => {
+    db.exec(`CREATE TABLE IF NOT EXISTS sent (key TEXT PRIMARY KEY,thread TEXT NOT NULL,card TEXT UNIQUE NOT NULL);
  CREATE TABLE IF NOT EXISTS review_cache (key TEXT PRIMARY KEY,review TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY,delivery TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS cursor (id INTEGER PRIMARY KEY, since TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS question_fingerprints (key TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,raw_fingerprint TEXT);`);
-  return db;
+  });
 }
 
 export function recordFingerprint(state, key, interactionOrFingerprint, rawFingerprint = null) {
