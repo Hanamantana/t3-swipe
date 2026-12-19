@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 't3-swipe-shell-v5';
+const CACHE_NAME = 't3-swipe-shell-v6';
 
 const SHELL_ASSETS = [
   '/',

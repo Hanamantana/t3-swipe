@@ -70,17 +70,45 @@ try {
   assert.equal(await page.locator('.thread-link').first().getAttribute('href'), card.url);
   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
   assert.equal(await page.locator('[data-control="primary"]').first().textContent(), 'Settle');
+  const buttonGap = () => page.locator('[data-control="primary"]').first()
+    .evaluate((button) => window.innerHeight - button.getBoundingClientRect().bottom);
+  assert.equal(await buttonGap(), 10);
+  await page.setViewportSize({ width: 440, height: 956 });
+  // Chromium does not reproduce WebKit's initial short containing block.
+  // Model it explicitly, keeping vh at the physical viewport height.
+  const measured = await page.evaluate(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--safe-top', '62px');
+    root.style.setProperty('--safe-bottom', '34px');
+    const sheet = document.querySelector('link[rel="stylesheet"]').sheet;
+    const rule = [...sheet.cssRules].find((r) => r.media?.mediaText.includes('display-mode: standalone'));
+    const query = rule.media.mediaText;
+    const index = [...sheet.cssRules].indexOf(rule);
+    sheet.insertRule('html { height: calc(100vh - var(--safe-top)); transform: translateZ(0); }', index);
+    const before = root.getBoundingClientRect().height;
+    // Activate the same CSS declarations as a Home Screen launch.
+    rule.media.mediaText = 'all';
+    const after = root.getBoundingClientRect().height;
+    return { before, after, query };
+  });
+  assert.match(measured.query, /display-mode: fullscreen/);
+  assert.equal(measured.before, 894);
+  assert.equal(measured.after, 956);
+  assert.equal(await buttonGap(), 34);
+  if (process.env.UI_GAP_SCREENSHOT) await page.screenshot({ path: process.env.UI_GAP_SCREENSHOT });
+  await page.setViewportSize({ width: 956, height: 440 });
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--safe-top', '0px');
+    document.documentElement.style.setProperty('--safe-bottom', '21px');
+  });
+  assert.equal(await buttonGap(), 21);
   await page.setViewportSize({ width: 440, height: 956 });
   await page.evaluate(() => {
-    document.documentElement.style.setProperty('--safe-top', '59px');
+    document.documentElement.style.setProperty('--safe-top', '62px');
     document.documentElement.style.setProperty('--safe-bottom', '34px');
   });
-  const gap = await page
-    .locator('.action-dock')
-    .first()
-    .evaluate((el) => window.innerHeight - el.getBoundingClientRect().bottom);
-  assert.equal(gap, 34);
-  console.log('Simulated 440×956 viewport, bottom gap:', gap);
+  assert.equal(await buttonGap(), 34);
+  console.log('Button gaps: browser 10, simulated Home Screen 34, landscape 21, portrait again 34');
   await page.click('#settings-toggle');
   assert.equal(await page.textContent('#settings-heading'), 'Settings');
   await Promise.all([page.waitForEvent('load'), page.selectOption('#language', 'ru')]);

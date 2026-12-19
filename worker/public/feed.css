@@ -28,6 +28,7 @@
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
+  --dock-bottom: max(10px, var(--safe-bottom));
 
   --radius-card: 0px;
   --radius-sheet: 18px;
@@ -98,11 +99,21 @@ button:disabled {
   border: 0;
 }
 
-/* The fixed viewport owns the safe areas once, outside the snap container. */
 .desktop-stage {
   position: fixed;
   inset: 0;
-  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  padding: var(--safe-top) var(--safe-right) 0 var(--safe-left);
+}
+
+/* Home Screen WebKit can initially size 100% and fixed boxes one status bar
+   short. The root itself must span the large viewport for WebKit to expand. */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  html, body { height: 100vh; }
+  .desktop-stage {
+    position: relative;
+    inset: auto;
+    height: 100%;
+  }
 }
 .device-frame {
   height: 100%;
@@ -234,7 +245,7 @@ button:disabled {
 .swipe-reveal {
   position: absolute;
   border-radius: 18px;
-  inset: 0 0 80px;
+  inset: 0 0 calc(70px + var(--dock-bottom));
   z-index: 0;
   display: flex;
   align-items: center;
@@ -532,7 +543,7 @@ button:disabled {
   justify-content: center;
   align-items: center;
   gap: clamp(13px, 5vw, 20px);
-  padding: 12px 0 10px;
+  padding: 12px 0 var(--dock-bottom);
   flex-shrink: 0;
 }
 .action-dock button {
