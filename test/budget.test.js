@@ -121,7 +121,7 @@ test('migration, incremental feed and AI polling stay within the single-owner D1
   const keys = await versions(pref);
   await raw
     .prepare(
-      `WITH RECURSIVE q(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM q WHERE i<700)
+      `WITH RECURSIVE q(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM q WHERE i<12000)
  INSERT INTO events(id,dedupe_key,project,branch,title,status,url,thread_key,summary,created_at,media_key,priority_key,summary_key)
  SELECT printf('%032x',i),printf('%064x',i),'Demo','main','Title','turn_completed','https://example.org/thread/'||(i%76),'https://example.org/thread/'||(i%76),'Done',strftime('%Y-%m-%dT%H:%M:%fZ','now','-'||(240+i)||' seconds'),'demo',?,? FROM q`,
     )
@@ -215,11 +215,43 @@ test('migration, incremental feed and AI polling stay within the single-owner D1
   assert.equal(saved.applied, 1);
   assert.equal(batch.exhausted, true);
   assert.equal((await delta()).subtitle, 'Great');
-  assert.equal((await work(DB)).jobs.length, 0);
   const cycle = DB.take();
-  const estimate = 5760 * (idle + actionPoll) + 400 * cycle + 20 * cold;
-  t.diagnostic(JSON.stringify({ idle, actionPoll, cold, cycle, estimate }));
+  const post = (path, token, payload) =>
+    worker.fetch(
+      new Request('https://example.org/api/' + path, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + token,
+          'content-type': 'application/json',
+          'content-length': '512',
+        },
+        body: JSON.stringify(payload),
+      }),
+      env,
+    );
+  const attempt = crypto.randomUUID();
+  const beforeDecision = await work(raw);
+  assert.equal(beforeDecision.overflow, false);
+  assert.equal(beforeDecision.jobs.length, 0);
+  assert.equal((await post('actions', owner, { id: attempt, event_id: id, kind: 'skip' })).status, 201);
+  assert.equal((await delta()).delivery, 'queued');
+  const pending = await (await get('bridge/actions', secret)).json();
+  assert.equal(pending.actions.length, 1);
+  assert.equal(pending.workVersion, beforeDecision.workVersion);
+  assert.equal(pending.actionVersion, beforeDecision.actionVersion + 1);
+  assert.equal(
+    (await post('bridge/actions/' + attempt + '/ack', secret, { delivery: 'skipped' })).status,
+    200,
+  );
+  assert.equal((await delta()).delivery, 'skipped');
+  const afterDecision = await (await get('bridge/actions', secret)).json();
+  assert.equal(afterDecision.workVersion, pending.workVersion);
+  assert.equal(afterDecision.actionVersion, pending.actionVersion);
+  const swipe = DB.take();
+  const estimate = 5760 * (idle + actionPoll) + 400 * cycle + 200 * swipe + 20 * cold;
+  t.diagnostic(JSON.stringify({ idle, actionPoll, cold, cycle, swipe, estimate }));
   assert.ok(estimate < 50000);
+  await raw.prepare('DELETE FROM actions WHERE event_id=?').bind(id).run();
   const prior = tag;
   await raw.prepare('UPDATE events SET priority_retry=unixepoch()+1800 WHERE id=?').bind(id).run();
   const retry = await work(DB);

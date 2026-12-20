@@ -239,6 +239,8 @@ async function bridge(req, path, env) {
       actions: results.map((row) => ({ ...row, answer: row.answer && JSON.parse(row.answer) })),
       settings: readSettings(state),
       version: state.version,
+      workVersion: state.workVersion,
+      actionVersion: state.actionVersion,
     });
   }
   const match = path.match(/^\/api\/bridge\/actions\/([a-f0-9-]+)\/ack$/);

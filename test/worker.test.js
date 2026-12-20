@@ -49,7 +49,7 @@ async function fixtureWorker(t) {
     BRIDGE_TOKEN: bridge,
     PASSCODE: owner,
   };
-  for (const file of ['0001', '0002', '0003', '0004', '0005', '0006']) {
+  for (const file of ['0001', '0002', '0003', '0004', '0005', '0006', '0007']) {
     const migration = readFileSync('worker/migrations/' + file + '.sql', 'utf8');
     for (const sql of unstable_splitSqlQuery(migration)) await env.DB.prepare(sql).run();
   }
@@ -374,10 +374,34 @@ test('Smart feed groups only updates from one thread, keeps questions, ranks bef
       actionConfidence: 0.91,
       reason: id === incident ? 'urgent' : 'routine',
     },
-    ...(summarize ? { summary: { text: 'Changed.', source: 'model' } } : {}),
+    // A mixed result for a question or MCP card must still save its priority.
+    ...(summarize || id === q || id === info ? { summary: { text: 'Changed.', source: 'model' } } : {}),
   }));
   const body = { keys: batch.keys, results };
-  assert.equal((await call(api, bridge, body)).status, 200);
+  const version = async () => (await env.DB.prepare('SELECT version FROM feed_clock').first()).version;
+  const before = await version();
+  const receipt = await call(api, bridge, body);
+  assert.equal(receipt.status, 200);
+  assert.equal((await receipt.json()).applied, results.length);
+  assert.equal(await version(), before + results.length);
+  const protectedRows = results.filter(({ id }) => id === q || id === info);
+  const summariesOnly = protectedRows.map(({ id, revision, summary }) => ({ id, revision, summary }));
+  const skipped = await call(api, bridge, { keys: batch.keys, results: summariesOnly });
+  assert.equal((await skipped.json()).applied, 0);
+  assert.equal(await version(), before + results.length);
+  for (const { id } of protectedRows) {
+    const row = await env.DB.prepare(
+      'SELECT priority_key,subtitle,summary_key,summary_retry FROM events WHERE id=?',
+    )
+      .bind(id)
+      .first();
+    assert.deepEqual(row, {
+      priority_key: batch.keys.priority,
+      subtitle: null,
+      summary_key: null,
+      summary_retry: null,
+    });
+  }
   assert.equal((await jobs()).jobs.length, 0);
   const ranked = await events();
   assert.equal(ranked[0].id, incident);
@@ -538,4 +562,90 @@ test('failed deliveries: dismiss without a command, explicit retry once, stale a
   assert.equal((await recover(third, stale, 'dismiss')).status, 200);
   assert.equal((await read())[0].delivery, 'skipped');
   assert.deepEqual(await queue(), []);
+});
+
+test('grouped heads survive reordering and retirement, preserve pending actions and release empty pages', async (t) => {
+  const {
+    env: { DB },
+    call,
+  } = await fixtureWorker(t);
+  const rows = async () => (await (await call('/api/events', owner)).json()).events;
+  const add = async (id, day) =>
+    DB.prepare(
+      `INSERT INTO events(id,dedupe_key,project,branch,title,status,url,thread_key,summary,created_at,media_key)
+ VALUES(?1,?1,'Demo','main',?1,'turn_completed','https://example.org/t','https://example.org/t','Done',?2,?1)`,
+    )
+      .bind(id, new Date(day * 86400000).toISOString())
+      .run();
+  await add('a', 2);
+  await add('b', 3);
+  await add('c', 1);
+  assert.deepEqual(
+    (await rows()).map((e) => [e.id, e.historyCount]),
+    [['b', 2]],
+  );
+  await DB.prepare(
+    "INSERT INTO actions(id,event_id,kind,text) VALUES('test','a','comment','test')",
+  ).run();
+  assert.deepEqual(
+    (await rows()).map((e) => [e.id, e.historyCount]),
+    [
+      ['b', 1],
+      ['a', 0],
+    ],
+  );
+  await DB.prepare("UPDATE actions SET delivery='uncertain'").run();
+  assert.equal((await rows()).find((x) => x.id === 'a').recovery.stale, true);
+  await DB.prepare('UPDATE actions SET dismissed_at=CURRENT_TIMESTAMP').run();
+  assert.deepEqual(
+    (await rows()).map((e) => [e.id, e.historyCount]),
+    [['b', 2]],
+  );
+  await DB.prepare("UPDATE events SET created_at='2026-01-01T00:00:00.000Z' WHERE id='c'").run();
+  assert.equal((await rows())[0].id, 'c');
+  await DB.prepare("UPDATE events SET retired=1 WHERE id='c'").run();
+  assert.deepEqual(
+    (await rows()).map((e) => [e.id, e.historyCount]),
+    [['b', 1]],
+  );
+  await DB.prepare("UPDATE events SET retired=0 WHERE id='c'").run();
+  await DB.prepare("DELETE FROM events WHERE id='c'").run();
+  assert.equal((await rows())[0].id, 'b');
+  await DB.prepare('DELETE FROM events').run();
+  for (const table of ['feed_heads', 'feed_groups', 'feed_pages']) {
+    assert.equal((await DB.prepare('SELECT count(*) AS n FROM ' + table).first()).n, 0);
+  }
+});
+
+test('old handled pages can fill the tail, reopen and become archived again', async (t) => {
+  const {
+    env: { DB },
+    call,
+  } = await fixtureWorker(t);
+  const list = async () => (await (await call('/api/events', owner)).json()).events;
+  await DB.prepare(
+    `WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<400)
+ INSERT INTO events(id,dedupe_key,project,branch,title,status,url,summary,created_at,media_key)
+ SELECT printf('%04d',i),printf('%04d',i),'Demo','main','Test','turn_completed','','Done',
+ strftime('%Y-%m-%dT%H:%M:%fZ','now','-' || (i%17) || ' days'),'test' FROM seq`,
+  ).run();
+  await DB.prepare(
+    "INSERT INTO actions(id,event_id,kind,text,delivery) SELECT id,id,'skip','','skipped' FROM events",
+  ).run();
+  const ordered = async () =>
+    (
+      await DB.prepare('SELECT id FROM events ORDER BY created_at DESC,id ASC LIMIT 150').all()
+    ).results.map((r) => r.id);
+  assert.deepEqual(
+    (await list()).map((r) => r.id),
+    await ordered(),
+  );
+  assert.equal((await DB.prepare('SELECT sum(active) AS n FROM feed_heads').first()).n, 0);
+  await DB.prepare("UPDATE actions SET delivery='failed' WHERE event_id='0016'").run();
+  assert.equal((await list())[0].id, '0016');
+  await DB.prepare("UPDATE actions SET dismissed_at=CURRENT_TIMESTAMP WHERE event_id='0016'").run();
+  assert.deepEqual(
+    (await list()).map((r) => r.id),
+    await ordered(),
+  );
 });
