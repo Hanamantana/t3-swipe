@@ -1,7 +1,8 @@
-import { feed, history, work, saveInsights } from './smart-feed.js';
+import { clock } from './catalog.js';
+import { feedPage, history, work, saveInsights } from './smart-feed.js';
 import { webLink } from './public/thread-links.js';
 import { validInteraction, normalizeAnswer, keyPattern } from './interaction.js';
-import { preferences, providers, saveSummary } from './preferences.js';
+import { preferences, readSettings, providers, saveSummary } from './preferences.js';
 import { bearer, owner } from './auth.js';
 
 const uuid = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -178,8 +179,9 @@ async function bridge(req, path, env) {
   }
   if (path === '/api/bridge/insights' && req.method === 'GET') return json(await work(DB));
   if (path === '/api/bridge/insights' && req.method === 'POST') {
-    check(await saveInsights(DB, await req.json()));
-    return json({ ok: true });
+    const receipt = await saveInsights(DB, await req.json());
+    check(receipt);
+    return json(receipt);
   }
   if (path === '/api/bridge/review' && req.method === 'POST') {
     const { id, key, review, created_at } = await req.json();
@@ -198,7 +200,7 @@ async function bridge(req, path, env) {
     )
       .bind(text, new Date(created_at).toISOString(), id, key, text)
       .run();
-    return json({ updated: result.meta.changes });
+    return json({ updated: Number(!!result.meta.changes) });
   }
   if (path === '/api/bridge/providers' && req.method === 'POST') {
     check(await providers(DB, await req.json()));
@@ -215,7 +217,7 @@ async function bridge(req, path, env) {
         `UPDATE events SET retired=1 WHERE status='pending_question'
         AND retired=0 AND COALESCE(json_extract(interaction,'$.source'),'native')='native'
         AND dedupe_key NOT IN (SELECT value FROM json_each(?))
-        AND NOT EXISTS (SELECT 1 FROM actions WHERE event_id=events.id)`,
+        AND NOT EXISTS (SELECT 1 FROM actions WHERE event_id=events.id) RETURNING 1`,
       ).bind(encoded),
       DB.prepare(
         `UPDATE events SET retired=0 WHERE retired=1 AND status='pending_question'
@@ -224,7 +226,7 @@ async function bridge(req, path, env) {
         AND NOT EXISTS (SELECT 1 FROM actions WHERE event_id=events.id)`,
       ).bind(encoded),
     ]);
-    return json({ retired: result.meta.changes });
+    return json({ retired: result.results.length });
   }
   if (path === '/api/bridge/events' && req.method === 'POST') return ingest(req, env);
   if (path === '/api/bridge/actions' && req.method === 'GET') {
@@ -232,9 +234,11 @@ async function bridge(req, path, env) {
       `SELECT coalesce(a.retry_id,a.id) AS id,CASE WHEN a.answer IS NULL THEN a.kind ELSE 'answer' END AS kind,
        a.text,a.answer,a.event_id,e.dedupe_key,json_extract(e.interaction,'$.source') AS source FROM actions a JOIN events e ON e.id=a.event_id WHERE a.delivery='queued' ORDER BY a.created_at LIMIT 30`,
     ).all();
+    const state = await clock(DB);
     return json({
       actions: results.map((row) => ({ ...row, answer: row.answer && JSON.parse(row.answer) })),
-      settings: await preferences(DB),
+      settings: readSettings(state),
+      version: state.version,
     });
   }
   const match = path.match(/^\/api\/bridge\/actions\/([a-f0-9-]+)\/ack$/);
@@ -243,7 +247,7 @@ async function bridge(req, path, env) {
     const failureReason = delivery === 'failed' && reason === 'stale' ? 'stale' : null;
     check(['delivered', 'dry_run', 'skipped', 'failed', 'uncertain'].includes(delivery));
     const row = await DB.prepare(
-      "UPDATE actions SET delivery=?,failure_reason=coalesce(failure_reason,?),ack_at=COALESCE(ack_at,CURRENT_TIMESTAMP) WHERE coalesce(retry_id,id)=? AND delivery IN ('queued',?) RETURNING delivery",
+      "UPDATE actions SET delivery=?,failure_reason=coalesce(failure_reason,?),ack_at=COALESCE(ack_at,CURRENT_TIMESTAMP) WHERE ((retry_id IS NULL AND id=?3) OR retry_id=?3) AND delivery IN ('queued',?4) RETURNING delivery",
     )
       .bind(delivery, failureReason, match[1], delivery)
       .first();
@@ -263,7 +267,17 @@ async function route(req, env) {
   if (path.startsWith('/api/bridge/') || path === '/api/bridge') return bridge(req, path, env);
   if (path.startsWith('/api/') || env.AUTH_MODE !== 'passcode') check(await owner(req, env), 401);
   if (path === '/api/settings' && req.method === 'GET') return json(await preferences(env.DB));
-  if (path === '/api/events' && req.method === 'GET') return json({ events: await feed(env.DB) });
+  if (path === '/api/events' && req.method === 'GET') {
+    const { events, etag } = await feedPage(
+      env.DB,
+      req.headers.get('if-none-match'),
+      req.headers.get('x-t3-delta') === '1',
+    );
+    const headers = { etag, 'cache-control': 'private, no-store' };
+    return events
+      ? Response.json({ events }, { headers })
+      : new Response(null, { status: 304, headers });
+  }
   const historyPath = path.match(/^\/api\/events\/([a-f0-9-]+)\/history$/);
   if (historyPath && req.method === 'GET') {
     check(uuid.test(historyPath[1]), 404);

@@ -60,7 +60,8 @@ const state = {
   inFlightIds: new Set(),
   activeCommentEventId: null,
   authRequired: false,
-  loading: false,
+  feedRequest: null,
+  feedSnapshot: null,
   historyRequestId: 0,
   toastTimers: new Set(),
   cardRefs: new Map(), // eventId -> { root, gestureLayer, mediaEl, ... }
@@ -136,6 +137,9 @@ function getStoredToken() {
 }
 
 function setStoredToken(token) {
+  state.feedSnapshot = null;
+  state.feedRequest?.abort();
+  state.feedRequest = null;
   try {
     if (token) {
       window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
@@ -408,14 +412,21 @@ function buildAuthHeaders(extra = {}) {
   return headers;
 }
 
-async function apiGetEvents() {
+async function apiGetEvents(previous, signal) {
+  const headers = buildAuthHeaders({ Accept: 'application/json' });
+  if (previous) {
+    headers['If-None-Match'] = previous.etag;
+    headers['X-T3-Delta'] = '1';
+  }
   const response = await fetch('/api/events', {
     method: 'GET',
-    headers: buildAuthHeaders({ Accept: 'application/json' }),
+    headers,
     credentials: 'same-origin',
     cache: 'no-store',
+    signal,
   });
 
+  if (response.status === 304 && previous) return previous;
   if (response.status === 401) {
     const err = new Error('UNAUTHORIZED');
     err.status = 401;
@@ -432,7 +443,16 @@ async function apiGetEvents() {
   if (!data || !Array.isArray(data.events)) {
     throw new Error('INVALID_PAYLOAD');
   }
-  return data.events;
+  // Deltas are the complete ordered list. IDs refer only to the last server
+  // snapshot, never to locally hidden or optimistically updated cards.
+  let events = data.events;
+  if (events.some((event) => typeof event === 'string')) {
+    if (!previous) throw new Error('INVALID_PAYLOAD');
+    const known = new Map(previous.events.map((event) => [event.id, event]));
+    events = events.map((event) => typeof event === 'string' ? known.get(event) : event);
+    if (events.includes(undefined)) return apiGetEvents(null, signal);
+  }
+  return { events, etag: response.headers.get('ETag') };
 }
 
 async function apiGetHistory(eventId) {
@@ -1601,18 +1621,23 @@ async function loadEvents({
   quiet = false,
   preservePosition = isRefresh && dom.feed.scrollTop > 1,
 } = {}) {
-  if (state.loading) return;
-  state.loading = true;
+  if (state.feedRequest) return;
+  const token = getStoredToken();
+  if (state.feedSnapshot?.token !== token) state.feedSnapshot = null;
+  const request = new AbortController();
+  state.feedRequest = request;
   dom.refreshButton.classList.add('is-spinning');
   if (!isRefresh && !state.initialLoadDone) {
     showScreen('loading');
   }
 
   try {
-    const rawEvents = await apiGetEvents();
-    const normalized = rawEvents
+    const snapshot = await apiGetEvents(isRefresh ? state.feedSnapshot : null, request.signal);
+    if (request.signal.aborted || token !== getStoredToken()) return;
+    const normalized = snapshot.events
       .map(normalizeEvent)
       .filter((e) => e.id.length > 0);
+    state.feedSnapshot = snapshot.etag ? { ...snapshot, token } : null;
 
     // Keep queued/completed local feedback intact during in-app refreshes
     for (const event of normalized) {
@@ -1647,7 +1672,9 @@ async function loadEvents({
       showToast(t('refreshed'), 'neutral');
     }
   } catch (err) {
+    if (request.signal.aborted || token !== getStoredToken()) return;
     if (err.status === 401) {
+      state.feedSnapshot = null;
       state.authRequired = true;
       showScreen('auth');
       if (getStoredToken()) {
@@ -1668,8 +1695,8 @@ async function loadEvents({
       showScreen('error');
     }
   } finally {
-    state.loading = false;
-    dom.refreshButton.classList.remove('is-spinning');
+    if (state.feedRequest === request) state.feedRequest = null;
+    if (!state.feedRequest) dom.refreshButton.classList.remove('is-spinning');
   }
 }
 

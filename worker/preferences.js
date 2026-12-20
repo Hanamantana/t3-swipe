@@ -1,3 +1,4 @@
+import { clock } from './catalog.js';
 // Only endpoint metadata is public to the owner. Keys live on the bridge.
 const store = (db, name, value) =>
   db
@@ -19,8 +20,11 @@ const validUrl = (item) => {
 };
 
 export async function preferences(db) {
-  const { results } = await db.prepare('SELECT name,value FROM preferences').all();
-  const values = Object.fromEntries(results.map((row) => [row.name, JSON.parse(row.value)]));
+  return readSettings(await clock(db));
+}
+
+export function readSettings(state) {
+  const values = { providers: JSON.parse(state.providers), summary: JSON.parse(state.summary) };
   const {
     urls = [],
     suggestion = '',
