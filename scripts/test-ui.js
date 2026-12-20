@@ -845,6 +845,61 @@ try {
   assert.equal(recoveryCalls[1].operation, 'dismiss');
   assert.equal(sent.length, 5);
   console.log('PR and action cues, metadata in Details and recovery controls OK');
+
+  // A conditional refresh keeps the current card, including when a delta
+  // changes order. A missing reference must trigger one full resync.
+  const snapshots = [];
+  const first = { ...baseCard, id: 'first', media_url: '' };
+  const second = { ...first, id: 'second', title: 'Keep reading' };
+  const changed = { ...first, title: 'Fresh title' };
+  let full = [first, second];
+  let delta;
+  let etag = '"one"';
+  await page.route('**/api/events', (route) => {
+    const headers = route.request().headers();
+    const tag = headers['if-none-match'];
+    snapshots.push([tag, headers['x-t3-delta']]);
+    if (!etag) return route.fulfill({ status: 401 });
+    if (tag === etag) return route.fulfill({ status: 304, headers: { etag } });
+    return route.fulfill({ headers: { etag }, json: { events: tag ? delta : full } });
+  });
+  await refresh();
+  assert.deepEqual(snapshots.at(-1), [undefined, undefined]);
+  await at(0);
+  await page.keyboard.press('ArrowDown');
+  await at(1);
+  await refresh();
+  assert.deepEqual(snapshots.at(-1), ['"one"', '1']);
+  await at(1);
+  etag = '"two"';
+  full = [second, changed];
+  delta = ['second', changed];
+  await refresh();
+  assert.deepEqual(snapshots.at(-1), ['"one"', '1']);
+  await at(0);
+  assert.equal(await byId('second').getAttribute('aria-label'), 'Keep reading');
+  assert.equal(await byId('first').getAttribute('aria-label'), 'Fresh title');
+  etag = '"three"';
+  full = [{ ...first, id: 'missing' }];
+  delta = ['missing'];
+  await refresh();
+  assert.deepEqual(snapshots.slice(-2), [['"two"', '1'], [undefined, undefined]]);
+  assert.equal(await page.locator('.event-card').count(), 1);
+  assert.ok(await byId('missing').isVisible());
+
+  // A changed session and a new login after expiration both start fresh.
+  await page.evaluate(() => sessionStorage.removeItem('t3_swipe_token'));
+  await refresh();
+  assert.deepEqual(snapshots.at(-1), [undefined, undefined]);
+  etag = null;
+  await page.click('#refresh-button');
+  await page.waitForSelector('#auth-screen');
+  etag = '"login"';
+  await page.fill('#passcode-input', passcode);
+  await page.click('#auth-submit');
+  await page.waitForSelector('#feed');
+  assert.deepEqual(snapshots.at(-1), [undefined, undefined]);
+  console.log('Conditional refresh, ordered deltas, full resync and auth reset OK');
 } finally {
   await b.close();
 }

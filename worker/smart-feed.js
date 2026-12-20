@@ -1,5 +1,6 @@
 import { cardFromRow } from './interaction.js';
-import { preferences } from './preferences.js';
+import { clock, visible, compare, details } from './catalog.js';
+import { preferences, readSettings } from './preferences.js';
 
 // Provider settings invalidate inference. Age, boosts and grouping are cheap read-time changes.
 async function signature(fields) {
@@ -24,90 +25,118 @@ export async function versions(settings) {
   return { priority, summary };
 }
 
-// Superseded failures belong in the thread history. Queued and ambiguous
-// attempts stay visible until confirmed or explicitly dismissed.
-const timeline = `WITH timeline AS (
-  SELECT e.id, e.created_at, e.status, e.thread_key,
-    CASE WHEN a.dismissed_at IS NULL THEN a.delivery ELSE 'skipped' END AS delivery,
-    coalesce(a.retry_id,a.id) AS attempt,a.failure_reason,
-    CASE WHEN a.answer IS NULL THEN a.kind ELSE 'answer' END AS decision_kind,
-    CASE WHEN a.dismissed_at IS NOT NULL THEN 3 WHEN a.delivery IN ('failed','uncertain') THEN 1
-         WHEN a.id IS NOT NULL THEN 3
-         WHEN e.status='pending_question' THEN 0
-         WHEN e.status='error' THEN 1 ELSE 2 END AS tier,
-    row_number() OVER (PARTITION BY coalesce(e.thread_key,e.id)
-      ORDER BY e.created_at DESC,e.rowid DESC) AS position,
-    count(*) FILTER (WHERE (a.dismissed_at IS NOT NULL OR coalesce(a.delivery,'') NOT IN ('uncertain','queued')))
-      OVER (PARTITION BY coalesce(e.thread_key,e.id) ORDER BY e.created_at DESC,e.rowid DESC
-        ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS older
-  FROM events e LEFT JOIN actions a ON a.event_id=e.id WHERE e.retired=0
-), visible AS (
-  SELECT * FROM timeline
-  WHERE ?1=0 OR position=1 OR delivery IN ('uncertain','queued')
-)`;
-
 const fields = `e.id,e.title,e.project,e.branch,e.status,e.url,e.summary,e.subtitle,e.created_at,
   e.interaction,e.review,e.media_count`;
 
 function fallbackReason(status, tier) {
-  if (tier === 1) return 'error';
-  return status === 'pending_question' ? 'question' : status === 'pr_ready' ? 'review' : 'routine';
+  return tier === 1
+    ? 'error'
+    : status === 'pending_question'
+      ? 'question'
+      : status === 'pr_ready'
+        ? 'review'
+        : 'routine';
+}
+
+function rank(row, settings, keys, now) {
+  if (!keys.priority || row.tier === 3) return null;
+  const p = settings.priority;
+  const predicted = row.priority === keys.priority && row.confidence >= 0.4 && !row.delivery;
+  const score = predicted ? row.score : null;
+  const age = Math.max(0, Math.floor((now - Math.floor(Date.parse(row.date) / 1000)) / 3600));
+  const boost = Object.hasOwn(p.projects, row.project) ? p.projects[row.project] : 0;
+  const base =
+    row.tier === 0
+      ? 50 + Math.floor((score ?? 60) / 2)
+      : row.tier === 1
+        ? Math.max(35, score ?? 60)
+        : (score ?? (row.status === 'pr_ready' ? 32 : 15));
+  const bonus =
+    row.tier === 0
+      ? Math.min(20, Math.floor(age / 3))
+      : row.tier === 1
+        ? Math.min(10, Math.floor(age / 6))
+        : 0;
+  return Math.min(100, Math.max(0, base + boost + bonus));
+}
+
+function present(data, row, settings, keys) {
+  const { priority_json, attempt, failure_reason, ...card } = data;
+  const event = cardFromRow({
+    ...card,
+    delivery: row.delivery,
+    historyCount: row.historyCount,
+  });
+  if (row.delivery === 'failed' || row.delivery === 'uncertain') {
+    const stale = !!row.superseded || failure_reason === 'stale';
+    event.recovery = { attempt, stale, canRetry: !stale && row.delivery === 'failed' };
+  }
+  if (!settings.enabled) event.subtitle = null;
+  if (row.rank !== null) {
+    const prediction =
+      !row.delivery && row.priority === keys.priority && row.confidence >= 0.4 && priority_json;
+    event.priority = {
+      ...(prediction
+        ? JSON.parse(prediction)
+        : { source: 'fallback', confidence: null, reason: fallbackReason(row.status, row.tier) }),
+      score: row.rank,
+    };
+  }
+  return event;
+}
+
+// The validator describes only the last 150 cards, with no titles or thread
+// identifiers. Only a client that explicitly opts in may receive ID references.
+export async function feedPage(db, previous = '', delta = false, retries = 2) {
+  const state = await clock(db);
+  if (previous?.startsWith('W/')) previous = previous.slice(2);
+  const prefix = `"f2.${state.settings_version}.`;
+  const parts =
+    previous?.startsWith(prefix) && previous.endsWith('"')
+      ? previous.slice(prefix.length, -1).split('.')
+      : [];
+  if (Number(parts[0]) === state.version && Number(parts[1]) > state.now) return { etag: previous };
+  const settings = readSettings(state);
+  const keys = await versions(settings);
+  const known = new Set(delta ? parts.slice(2) : []);
+  const rows = await visible(db, settings.grouping);
+  let expires = Number.MAX_SAFE_INTEGER;
+  for (const row of rows) {
+    row.rank = rank(row, settings, keys, state.now);
+    if (row.rank !== null && row.tier < 2 && row.rank < 100) {
+      const start = Math.floor(Date.parse(row.date) / 1000);
+      const step = row.tier === 0 ? 10800 : 21600;
+      const age = Math.max(0, state.now - start);
+      if (age < 216000) expires = Math.min(expires, start + (1 + Math.floor(age / step)) * step);
+    }
+  }
+  rows.sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1) || compare(a, b));
+  const top = rows.slice(0, 150);
+  const stamps = top.map((row) => {
+    row.historyCount = settings.grouping && !row.superseded ? row.older : 0;
+    return [row.slot, row.changed, row.historyCount, Number(!!row.superseded), row.rank ?? ''].join('-');
+  });
+  const etag = prefix + [state.version, expires, ...stamps].join('.') + '"';
+  const needed = top.filter((row, i) => !known.has(stamps[i]));
+  const { version, byId } = await details(
+    db,
+    needed,
+    `${fields},e.priority_json,coalesce(a.retry_id,a.id) AS attempt,a.failure_reason,
+    CASE WHEN a.answer IS NULL THEN a.kind ELSE 'answer' END AS decision_kind`,
+    'LEFT JOIN actions a ON a.event_id=e.id',
+  );
+  if (version !== state.version) {
+    if (retries) return feedPage(db, previous, delta, retries - 1);
+    throw new Response(null, { status: 503 });
+  }
+  const events = top.map((row, i) =>
+    known.has(stamps[i]) ? row.id : present(byId.get(row.id), row, settings, keys),
+  );
+  return { events, etag };
 }
 
 export async function feed(db) {
-  const settings = await preferences(db);
-  const keys = await versions(settings);
-  const { results } = await db
-    .prepare(
-      `${timeline}, ranked AS (
-    SELECT v.*, CASE WHEN ?2=e.priority_key AND json_extract(e.priority_json,'$.confidence')>=0.4
-      AND v.delivery IS NULL THEN e.priority_json END AS prediction,
-      coalesce((SELECT value FROM json_each(?3) WHERE key=e.project),0) AS boost,
-      max(0,(unixepoch()-unixepoch(v.created_at))/3600) AS age
-    FROM visible v JOIN events e ON e.id=v.id
-  ), scored AS (
-    SELECT r.*, CASE WHEN ?2 IS NULL OR tier=3 THEN NULL ELSE
-      min(100,max(0,
-        CASE WHEN tier=0 THEN 50 + coalesce(json_extract(prediction,'$.score'),60)/2
-          WHEN tier=1 THEN max(35,coalesce(json_extract(prediction,'$.score'),60))
-          ELSE coalesce(json_extract(prediction,'$.score'),CASE WHEN status='pr_ready' THEN 32 ELSE 15 END)
-        END
-        + boost + CASE WHEN tier=0 THEN min(20,age/3) WHEN tier=1 THEN min(10,age/6) ELSE 0 END))
-      END AS score
-    FROM ranked r
-  )
-  SELECT ${fields},s.delivery,s.decision_kind,s.tier,s.score,s.prediction,
-    s.attempt,s.failure_reason,s.position,
-    CASE WHEN ?1 AND s.position=1 THEN s.older ELSE 0 END AS historyCount
-  FROM scored s JOIN events e ON e.id=s.id
-  ORDER BY s.score DESC,s.tier ASC,e.created_at DESC,e.id ASC LIMIT 150`,
-    )
-    .bind(Number(settings.grouping), keys.priority, JSON.stringify(settings.priority.projects))
-    .all();
-  return results.map(({ prediction, score, tier, attempt, failure_reason, position, ...row }) => {
-    const event = cardFromRow(row);
-    if (row.delivery === 'failed' || row.delivery === 'uncertain') {
-      const stale = position > 1 || failure_reason === 'stale';
-      event.recovery = {
-        attempt,
-        stale,
-        canRetry: !stale && row.delivery === 'failed',
-      };
-    }
-    if (!settings.enabled) event.subtitle = null;
-    if (score !== null)
-      event.priority = {
-        ...(prediction
-          ? JSON.parse(prediction)
-          : {
-              source: 'fallback',
-              confidence: null,
-              reason: fallbackReason(row.status, tier),
-            }),
-        score,
-      };
-    return event;
-  });
+  return (await feedPage(db)).events;
 }
 
 export async function history(db, id) {
@@ -127,32 +156,56 @@ export async function history(db, id) {
   return results;
 }
 
-export async function work(db, projects = null) {
-  const settings = await preferences(db);
+export async function work(db, projects = null, retries = 2) {
+  const state = await clock(db);
+  const settings = readSettings(state);
   const keys = await versions(settings);
-  if (!keys.priority && !keys.summary) return { jobs: [] };
-  const { results } = await db
-    .prepare(
-      `${timeline}, candidates AS (
-    SELECT e.id,e.dedupe_key,e.title,e.project,e.status,e.summary,e.review,e.interaction,e.revision,e.thread_key,
-      v.tier,e.created_at,
-      (?2 IS NOT NULL AND (e.priority_key IS NOT ?2 OR e.priority_retry<=unixepoch())) AS rate,
-      (?3 IS NOT NULL AND e.interaction IS NULL AND v.status!='pending_question'
-        AND (e.summary_key IS NOT ?3 OR e.summary_retry<=unixepoch())) AS summarize
-    FROM visible v JOIN events e ON e.id=v.id WHERE v.delivery IS NULL
-      AND (?4 IS NULL OR e.project IN (SELECT value FROM json_each(?4)))
-    ORDER BY v.tier,e.created_at DESC,e.id ASC LIMIT 150
-  )
-  SELECT * FROM candidates WHERE rate OR summarize ORDER BY tier,created_at DESC LIMIT 6`,
-    )
-    .bind(Number(settings.grouping), keys.priority, keys.summary, projects && JSON.stringify(projects))
-    .all();
+  if (!keys.priority && !keys.summary) return { jobs: [], version: state.version };
+  const allowed = projects && new Set(projects);
+  const candidates = (await visible(db, settings.grouping))
+    .filter((row) => !row.delivery && (!allowed || allowed.has(row.project)))
+    .sort(compare)
+    .slice(0, 150);
+  const selected = [];
+  let retryAfter = null;
+  function due(wanted, actual, retry) {
+    if (!wanted) return false;
+    if (wanted !== actual || (retry !== null && retry <= state.now)) return true;
+    if (retry !== null) retryAfter = Math.min(retryAfter ?? Infinity, retry - state.now);
+    return false;
+  }
+  for (const row of candidates) {
+    row.rate = due(keys.priority, row.priority, row.retryP);
+    row.summarize =
+      !row.interactive &&
+      row.status !== 'pending_question' &&
+      due(keys.summary, row.summary, row.retryS);
+    if (row.rate || row.summarize) selected.push(row);
+    if (selected.length === 6) break;
+  }
+  const { version, byId } = await details(
+    db,
+    selected,
+    `e.id,e.dedupe_key,e.title,e.project,e.status,e.summary,e.review,e.interaction,e.revision,e.thread_key,e.created_at`,
+  );
+  if (version !== state.version) {
+    if (retries) return work(db, projects, retries - 1);
+    throw new Response(null, { status: 503 });
+  }
+  const results = selected.map(({ id, slot, rate, summarize, tier }) => ({
+    ...byId.get(id),
+    slot,
+    rate,
+    summarize,
+    tier,
+  }));
   const jobs = await Promise.all(
     results.map(
       async ({
         id,
         dedupe_key,
         revision,
+        slot,
         rate,
         summarize,
         review,
@@ -167,10 +220,10 @@ export async function work(db, projects = null) {
                 await db
                   .prepare(
                     `SELECT status,summary,created_at FROM events WHERE thread_key=? AND retired=0
-       AND (created_at,rowid)<(?,(SELECT rowid FROM events WHERE id=?))
+       AND (created_at,rowid)<(?,?)
        ORDER BY created_at DESC,rowid DESC LIMIT 3`,
                   )
-                  .bind(thread_key, event.created_at, id)
+                  .bind(thread_key, event.created_at, slot)
                   .all()
               ).results
             : [];
@@ -190,7 +243,7 @@ export async function work(db, projects = null) {
       },
     ),
   );
-  return { jobs, settings, keys };
+  return { jobs, settings, keys, version, retryAfter, exhausted: selected.length < 6 };
 }
 
 const nextActions = new Set(['reply', 'fix', 'review', 'none', 'wait', 'unknown']);
@@ -217,6 +270,8 @@ export async function saveInsights(db, body) {
   for (const result of body.results) {
     if (!result || typeof result.id !== 'string' || !Number.isInteger(result.revision)) return false;
     const { id, revision, priority, summary } = result;
+    const assignments = [],
+      values = [];
     if (priority !== undefined && keys.priority && body.keys.priority === keys.priority) {
       if (priority !== null && !validPrediction(priority)) return false;
       const data =
@@ -233,15 +288,9 @@ export async function saveInsights(db, body) {
             ? { nextAction: priority.nextAction, actionConfidence: priority.actionConfidence }
             : {}),
         });
-      batch.push(
-        db
-          .prepare(
-            `UPDATE events SET priority_json=?,priority_key=?,
-        priority_retry=CASE WHEN ? THEN NULL ELSE unixepoch()+1800 END
-        WHERE id=? AND revision=? AND retired=0`,
-          )
-          .bind(data, keys.priority, Number(!!priority), id, revision),
-      );
+      assignments.push(`priority_json=?,priority_key=?,
+        priority_retry=CASE WHEN ? THEN NULL ELSE unixepoch()+1800 END`);
+      values.push(data, keys.priority, Number(!!priority));
     }
     if (summary && keys.summary && body.keys.summary === keys.summary) {
       if (
@@ -250,17 +299,28 @@ export async function saveInsights(db, body) {
           (typeof summary.text !== 'string' || summary.text.length > settings.limit))
       )
         return false;
+      assignments.push(`subtitle=?,summary_key=?,
+        summary_retry=CASE WHEN ? THEN unixepoch()+1800 ELSE NULL END`);
+      values.push(summary.text, keys.summary, Number(summary.source === 'fallback'));
+    }
+    if (assignments.length) {
+      // One projection update per card even when both providers finished.
+      const summaryGuard =
+        summary && keys.summary && body.keys.summary === keys.summary
+          ? " AND interaction IS NULL AND status!='pending_question'"
+          : '';
       batch.push(
         db
           .prepare(
-            `UPDATE events SET subtitle=?,summary_key=?,
-        summary_retry=CASE WHEN ? THEN unixepoch()+1800 ELSE NULL END
-        WHERE id=? AND revision=? AND retired=0 AND interaction IS NULL AND status!='pending_question'`,
+            `UPDATE events SET ${assignments.join(',')}
+        WHERE id=? AND revision=? AND retired=0${summaryGuard} RETURNING id`,
           )
-          .bind(summary.text, keys.summary, Number(summary.source === 'fallback'), id, revision),
+          .bind(...values, id, revision),
       );
     }
   }
-  if (batch.length) await db.batch(batch);
-  return true;
+  const writes = batch.length ? await db.batch(batch) : [];
+  // Every committed row advances feed_clock exactly once. An ignored stale
+  // result must never count as a successful acknowledgement.
+  return { ok: true, applied: writes.reduce((n, r) => n + r.results.length, 0) };
 }

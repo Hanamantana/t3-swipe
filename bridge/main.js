@@ -3,7 +3,7 @@ import { defaultStateDir, openOutbox } from '../mcp/outbox.js';
 import { questionFingerprint } from './questions.js';
 import { endpoints } from './summarize.js';
 import { priorityProviders } from './priority.js';
-import { enrich } from './enrich.js';
+import { enrich, scheduleInsights } from './enrich.js';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -131,7 +131,7 @@ async function run(cfg) {
   const db = openSource(cfg);
   const state = journal(join(dir, 'bridge.sqlite'));
   const outbox = openOutbox(dir);
-  const call = api(cfg);
+  const { call, due } = scheduleInsights(api(cfg));
   let lastPending;
   console.log('Bridge ready, delivery:', cfg.DRY_RUN === 'false' ? 'live' : 'dry run');
   const initial = new Date(Date.now() - backfill).toISOString();
@@ -189,6 +189,7 @@ async function run(cfg) {
       // The next action poll must not wait for a model or a provider retry.
       if (
         !enrichment &&
+        due() &&
         (settings?.priority?.enabled || settings?.enabled || process.argv.includes('--once'))
       ) {
         enrichment = enrich(call, cfg, events)

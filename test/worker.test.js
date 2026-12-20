@@ -8,6 +8,7 @@ import { publishOutbox, receive } from '../bridge/main.js';
 import { resolve } from 'node:path';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { unstable_splitSqlQuery } from 'wrangler';
 import worker from '../worker/index.js';
 
 const bridge = crypto.randomUUID(),
@@ -48,11 +49,10 @@ async function fixtureWorker(t) {
     BRIDGE_TOKEN: bridge,
     PASSCODE: owner,
   };
-  for (const file of ['0001', '0002', '0003', '0004', '0005'])
-    for (const sql of readFileSync('worker/migrations/' + file + '.sql', 'utf8')
-      .split(';')
-      .filter((s) => s.trim()))
-      await env.DB.prepare(sql).run();
+  for (const file of ['0001', '0002', '0003', '0004', '0005', '0006']) {
+    const migration = readFileSync('worker/migrations/' + file + '.sql', 'utf8');
+    for (const sql of unstable_splitSqlQuery(migration)) await env.DB.prepare(sql).run();
+  }
   const call = (path, token, body) =>
     worker.fetch(
       new Request('https://example.org' + path, {
@@ -367,7 +367,7 @@ test('Smart feed groups only updates from one thread, keeps questions, ranks bef
     id,
     revision,
     priority: {
-      score: id === incident ? 98 : id === other ? 84 : 10,
+      score: id === incident ? 98 : id === other ? 84 : 11,
       source: 'decisions',
       confidence: 0.85,
       nextAction: 'fix',
@@ -381,6 +381,7 @@ test('Smart feed groups only updates from one thread, keeps questions, ranks bef
   assert.equal((await jobs()).jobs.length, 0);
   const ranked = await events();
   assert.equal(ranked[0].id, incident);
+  assert.equal(ranked.find((e) => e.id === q).priority.score, 55);
   assert.equal(ranked[0].priority.nextAction, 'fix');
   assert.equal(ranked[0].priority.actionConfidence, 0.91);
   assert.equal(ranked.find((e) => e.id === newest).subtitle, 'Changed.');
