@@ -114,7 +114,13 @@ export async function feedPage(db, previous = '', delta = false, retries = 2) {
   const top = rows.slice(0, 150);
   const stamps = top.map((row) => {
     row.historyCount = settings.grouping && !row.superseded ? row.older : 0;
-    return [row.slot, row.changed, row.historyCount, Number(!!row.superseded), row.rank ?? ''].join('-');
+    return [
+      row.slot,
+      row.changed ?? state.version,
+      row.historyCount,
+      Number(!!row.superseded),
+      row.rank ?? '',
+    ].join('-');
   });
   const etag = prefix + [state.version, expires, ...stamps].join('.') + '"';
   const needed = top.filter((row, i) => !known.has(stamps[i]));
@@ -162,10 +168,9 @@ export async function work(db, projects = null, retries = 2) {
   const keys = await versions(settings);
   if (!keys.priority && !keys.summary) return { jobs: [], version: state.version };
   const allowed = projects && new Set(projects);
-  const candidates = (await visible(db, settings.grouping))
+  const candidates = (await visible(db, settings.grouping, true))
     .filter((row) => !row.delivery && (!allowed || allowed.has(row.project)))
-    .sort(compare)
-    .slice(0, 150);
+    .sort(compare);
   const selected = [];
   let retryAfter = null;
   function due(wanted, actual, retry) {
@@ -174,7 +179,7 @@ export async function work(db, projects = null, retries = 2) {
     if (retry !== null) retryAfter = Math.min(retryAfter ?? Infinity, retry - state.now);
     return false;
   }
-  for (const row of candidates) {
+  for (const row of candidates.slice(0, 150)) {
     row.rate = due(keys.priority, row.priority, row.retryP);
     row.summarize =
       !row.interactive &&
@@ -243,7 +248,17 @@ export async function work(db, projects = null, retries = 2) {
       },
     ),
   );
-  return { jobs, settings, keys, version, retryAfter, exhausted: selected.length < 6 };
+  return {
+    jobs,
+    settings,
+    keys,
+    version,
+    workVersion: state.workVersion,
+    actionVersion: state.actionVersion,
+    overflow: candidates.length > 150,
+    retryAfter,
+    exhausted: selected.length < 6,
+  };
 }
 
 const nextActions = new Set(['reply', 'fix', 'review', 'none', 'wait', 'unknown']);
@@ -292,6 +307,8 @@ export async function saveInsights(db, body) {
         priority_retry=CASE WHEN ? THEN NULL ELSE unixepoch()+1800 END`);
       values.push(data, keys.priority, Number(!!priority));
     }
+    const hasPriority = assignments.length > 0;
+    const canSummarize = "interaction IS NULL AND status!='pending_question'";
     if (summary && keys.summary && body.keys.summary === keys.summary) {
       if (
         !['model', 'fallback', 'original'].includes(summary.source) ||
@@ -299,16 +316,17 @@ export async function saveInsights(db, body) {
           (typeof summary.text !== 'string' || summary.text.length > settings.limit))
       )
         return false;
-      assignments.push(`subtitle=?,summary_key=?,
-        summary_retry=CASE WHEN ? THEN unixepoch()+1800 ELSE NULL END`);
+      // A mixed result may still rate a protected card. Leave all three
+      // summary fields untouched in that case, including any retry deadline.
+      assignments.push(`subtitle=CASE WHEN ${canSummarize} THEN ? ELSE subtitle END,
+        summary_key=CASE WHEN ${canSummarize} THEN ? ELSE summary_key END,
+        summary_retry=CASE WHEN NOT (${canSummarize}) THEN summary_retry
+          WHEN ? THEN unixepoch()+1800 ELSE NULL END`);
       values.push(summary.text, keys.summary, Number(summary.source === 'fallback'));
     }
     if (assignments.length) {
       // One projection update per card even when both providers finished.
-      const summaryGuard =
-        summary && keys.summary && body.keys.summary === keys.summary
-          ? " AND interaction IS NULL AND status!='pending_question'"
-          : '';
+      const summaryGuard = hasPriority ? '' : ` AND ${canSummarize}`;
       batch.push(
         db
           .prepare(

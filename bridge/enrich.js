@@ -29,24 +29,34 @@ export async function enrich(call, cfg, events = []) {
   return allowed.length;
 }
 
+// A Worker rolling back or forward can switch between clock formats. Never
+// compare a legacy global version to an independent work version.
+function workClock({ version, workVersion, actionVersion, overflow }) {
+  if (Number.isSafeInteger(workVersion) && Number.isSafeInteger(actionVersion)) {
+    return { version: workVersion, actionVersion, overflow: overflow !== false };
+  }
+  return Number.isSafeInteger(version) ? { version } : undefined;
+}
+
 // Scope the idle marker to one bridge process and one project allowlist.
 // Only sleep on an empty queue or a fully acknowledged final batch. A
 // restart, outage or older Worker leaves subsequent checks enabled.
 export function scheduleInsights(request, now = Date.now) {
-  let idleVersion;
+  let idle;
   let retryAt = 0;
-  let currentVersion;
+  let current;
   let pending;
   const call = async (path, body) => {
     const result = await request(path, body);
     if (path === 'actions') {
-      currentVersion = result.version;
+      current = workClock(result);
     } else if ((path === 'insights' && !body) || path === 'insights/jobs') {
-      idleVersion = result.jobs?.length === 0 ? result.version : undefined;
+      const clock = workClock(result);
+      idle = result.jobs?.length === 0 ? clock : undefined;
       retryAt = result.retryAfter == null ? Infinity : now() + result.retryAfter * 1000;
       pending =
-        result.exhausted && Number.isSafeInteger(result.version) && result.jobs.length
-          ? { version: result.version, left: result.jobs.length }
+        result.exhausted && clock && result.jobs.length
+          ? { clock, left: result.jobs.length }
           : undefined;
     } else if (path === 'insights' && body && pending) {
       // No empty follow-up scan after the final batch. The next actions poll
@@ -55,23 +65,32 @@ export function scheduleInsights(request, now = Date.now) {
       if (result.applied !== results.length) pending = undefined;
       else {
         pending.left -= result.applied;
-        pending.version += result.applied;
+        pending.clock.version += result.applied;
         if (results.some((r) => r.priority === null || r.summary?.source === 'fallback'))
           retryAt = Math.min(retryAt, now() + 1800_000);
         if (!pending.left) {
-          idleVersion = pending.version;
+          idle = pending.clock;
           pending = undefined;
         }
       }
     } else if (body) {
+      // Acknowledgements update delivery only. The new Worker signals
+      // candidate removal separately when accepting the original decision.
+      if (current?.actionVersion !== undefined && /^actions\/[^/]+\/ack$/.test(path)) return result;
       pending = undefined;
-      // A publish or acknowledgement can land after this tick's action poll.
-      idleVersion = undefined;
+      idle = undefined;
     }
     return result;
   };
   return {
     call,
-    due: () => !Number.isSafeInteger(idleVersion) || idleVersion !== currentVersion || now() >= retryAt,
+    due: () =>
+      !idle ||
+      !current ||
+      idle.version !== current.version ||
+      (idle.actionVersion === undefined) !== (current.actionVersion === undefined) ||
+      // A decision can expose a new candidate only beyond the last window.
+      (idle.overflow && idle.actionVersion !== current.actionVersion) ||
+      now() >= retryAt,
   };
 }

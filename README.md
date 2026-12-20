@@ -216,11 +216,11 @@ The built-in SVG generator picks deterministic palettes and terrain contours fro
 
 ### D1 read budget
 
-Apply migration `0006` before deploying the Worker, then restart the bridge. It backfills a compact index of active events. SQLite triggers keep the index, settings and feed version consistent with each write. Unchanged action polls read one row. The bridge skips AI work until the version changes or a retry is due. Both polling intervals stay at 15 seconds by default.
+Apply all migrations through `0007` before deploying the Worker, then restart the bridge. Reopen older PWA tabs once to load conditional refreshes. The migration builds a compact index of active events and a separate index of thread heads. SQLite triggers keep the index, settings and feed version consistent with each write. Unchanged action polls read one row. The bridge skips AI work until the version changes or a retry is due. Both polling intervals stay at 15 seconds by default.
 
 The PWA keeps its most recent feed in page memory only. Authenticated refreshes send `If-None-Match`. The Worker returns `304` when the feed and its time-based ranking are still current. Clients that also send `X-T3-Delta: 1` can receive IDs for unchanged cards alongside complete changed cards, in the current display order. Discard the snapshot on logout and fetch a full list if an ID is missing.
 
-`node --test test/budget.test.js` estimates D1 reads from local SQL metrics. Its single-owner scenario covers 700 events, 400 daily additions, 20 cold opens and a continuously visible feed. This is a regression target. Extra devices, changes, history views and a growing catalog can increase usage. Each refresh that needs ranking reads one metadata page per 128 event slots plus the cards that changed. No history is pruned.
+`node --test test/budget.test.js` estimates D1 reads from local SQL metrics. The regression scenario uses 12,000 events across 76 threads, 400 daily additions, 200 decisions and acknowledgements, 20 cold opens and a continuously visible feed. Smart Grouping reads current heads and unresolved decisions, then fills any remaining space from recent completed pages. Earlier updates remain available in History. With grouping off, ranking still reads the flat catalog. Extra devices, more distinct threads, settings changes and history views can increase usage.
 
 | Endpoint | Description |
 | --- | --- |
