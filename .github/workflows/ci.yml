@@ -32,14 +32,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run tests
-        run: npm test
-
-      - name: Install Chromium
-        run: npx playwright-core install --with-deps chromium
-
-      - name: Run UI test
+      - name: Run Node and UI tests in parallel
+        shell: bash
         run: |
-          CHROMIUM_BIN="$(node --input-type=module -e "import { chromium } from 'playwright-core'; console.log(chromium.executablePath())")"
-          export CHROMIUM_BIN
-          npm run test:ui
+          # Ubuntu runners have Chromium's system libraries. Keep Playwright's
+          # pinned browser, but skip the separate shell that test-ui.js never uses.
+          (
+            npx playwright-core install --no-shell chromium
+            CHROMIUM_BIN="$(node -p "require('playwright-core').chromium.executablePath()")"
+            export CHROMIUM_BIN
+            npm run test:ui
+          ) &
+          ui_pid=$!
+
+          # Always wait for both suites and fail if either failed.
+          status=0
+          npm test || status=$?
+          wait "$ui_pid" || status=$?
+          exit "$status"
