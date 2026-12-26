@@ -868,9 +868,12 @@ try {
   await at(0);
   await page.keyboard.press('ArrowDown');
   await at(1);
+  // Neither a 304 nor a reorder by ID should rewrite an unchanged card.
+  const titleNode = await byId('second').locator('.card-title').evaluateHandle((el) => el.firstChild);
   await refresh();
   assert.deepEqual(snapshots.at(-1), ['"one"', '1']);
   await at(1);
+  assert.ok(await titleNode.evaluate((node) => node.isConnected));
   etag = '"two"';
   full = [second, changed];
   delta = ['second', changed];
@@ -879,11 +882,40 @@ try {
   await at(0);
   assert.equal(await byId('second').getAttribute('aria-label'), 'Keep reading');
   assert.equal(await byId('first').getAttribute('aria-label'), 'Fresh title');
+  assert.ok(await titleNode.evaluate((node) => node.isConnected));
+  await titleNode.dispose();
+  etag = '"only"';
+  delta = ['second'];
+  await refresh();
+  const later = byId('second').locator('[data-control="later"]');
+  assert.ok(await later.isDisabled());
+  etag = '"both"';
+  delta = ['second', changed];
+  await refresh();
+  assert.ok(await later.isEnabled());
+
+  // A slow local action and its queued result both override a 304.
+  const action = Promise.withResolvers();
+  await page.route('**/api/actions', async (route) => {
+    await action.promise;
+    await route.fulfill({ status: 201, json: { delivery: 'queued' } });
+  }, { times: 1 });
+  const primary = byId('second').locator('[data-control="primary"]');
+  await primary.click();
+  await refresh();
+  assert.equal(await primary.textContent(), 'Sending…');
+  assert.ok(await later.isDisabled());
+  action.resolve();
+  await at(1);
+  await refresh();
+  assert.equal(await primary.textContent(), 'Queued');
+  assert.ok(await later.isDisabled());
+
   etag = '"three"';
   full = [{ ...first, id: 'missing' }];
   delta = ['missing'];
   await refresh();
-  assert.deepEqual(snapshots.slice(-2), [['"two"', '1'], [undefined, undefined]]);
+  assert.deepEqual(snapshots.slice(-2), [['"both"', '1'], [undefined, undefined]]);
   assert.equal(await page.locator('.event-card').count(), 1);
   assert.ok(await byId('missing').isVisible());
 

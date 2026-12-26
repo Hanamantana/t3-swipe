@@ -445,14 +445,14 @@ async function apiGetEvents(previous, signal) {
   }
   // Deltas are the complete ordered list. IDs refer only to the last server
   // snapshot, never to locally hidden or optimistically updated cards.
-  let events = data.events;
-  if (events.some((event) => typeof event === 'string')) {
+  const known = new Map(previous?.events.map((event) => [event.id, event]));
+  const events = data.events.map((event) => {
+    if (typeof event !== 'string') return normalizeEvent(event);
     if (!previous) throw new Error('INVALID_PAYLOAD');
-    const known = new Map(previous.events.map((event) => [event.id, event]));
-    events = events.map((event) => typeof event === 'string' ? known.get(event) : event);
-    if (events.includes(undefined)) return apiGetEvents(null, signal);
-  }
-  return { events, etag: response.headers.get('ETag') };
+    return known.get(event);
+  });
+  if (events.includes(undefined)) return apiGetEvents(null, signal);
+  return { events: events.filter((event) => event.id), etag: response.headers.get('ETag') };
 }
 
 async function apiGetHistory(eventId) {
@@ -893,8 +893,24 @@ function updateRecovery(ref,event) {
 }
 
 function updateCardContent(ref, event) {
+  const { server, recovery } = event;
   const delivery = getEffectiveDelivery(event);
-  const isLocked = state.inFlightIds.has(event.id) || (delivery !== null && LOCKED_DELIVERIES.has(delivery));
+  const busy = state.inFlightIds.has(event.id);
+  const local = state.sessionDecisions.get(event.id);
+
+  // A 304 or delta ID reuses the server object. Local actions and recovery
+  // can still change the card independently of that snapshot.
+  const last = ref.rendered;
+  if (
+    last &&
+    last.server === server &&
+    last.delivery === delivery &&
+    last.recovery === recovery &&
+    last.busy === busy &&
+    last.local === local
+  ) return;
+
+  const isLocked = busy || (delivery !== null && LOCKED_DELIVERIES.has(delivery));
   const isQuestion = event.status === 'pending_question';
   const isError = event.status === 'error';
 
@@ -1019,7 +1035,7 @@ function updateCardContent(ref, event) {
     ref.skipCueLabel.textContent=t('later');
     ref.skipBtn.hidden=true;
   }
-  if (ref.decision && !state.inFlightIds.has(event.id)) ref.decision.setLocked(isLocked);
+  if (ref.decision && !busy) ref.decision.setLocked(isLocked);
   ref.laterBtn.disabled = isLocked;
   const nextIcon = choices ? 'right' : isQuestion ? 'reply' : isError ? 'comment' : 'check';
   if (ref.primaryIconName !== nextIcon) {
@@ -1029,6 +1045,7 @@ function updateCardContent(ref, event) {
     ref.primaryIconName = nextIcon;
   }
   updateRecovery(ref,event);
+  ref.rendered = { server, delivery, recovery, busy, local };
 }
 
 const summaryObserver = new ResizeObserver((entries) => {
@@ -1463,7 +1480,8 @@ function reconcileFeed({ preservePosition = true } = {}) {
       updateCardContent(ref, event);
     }
 
-    if (visible.length === 1) ref.laterBtn.disabled = true;
+    const disableLater = visible.length === 1 || ref.primaryBtn.disabled;
+    if (ref.laterBtn.disabled !== disableLater) ref.laterBtn.disabled = disableLater;
     if (ref.root !== cursor) {
       dom.feed.insertBefore(ref.root, cursor);
     } else {
@@ -1634,18 +1652,15 @@ async function loadEvents({
   try {
     const snapshot = await apiGetEvents(isRefresh ? state.feedSnapshot : null, request.signal);
     if (request.signal.aborted || token !== getStoredToken()) return;
-    const normalized = snapshot.events
-      .map(normalizeEvent)
-      .filter((e) => e.id.length > 0);
     state.feedSnapshot = snapshot.etag ? { ...snapshot, token } : null;
 
-    // Keep queued/completed local feedback intact during in-app refreshes
-    for (const event of normalized) {
-      const local = state.sessionDecisions.get(event.id);
-      if (local && (!event.delivery)) {
-        event.delivery = local.delivery;
-      }
-    }
+    // Actions mutate delivery and recovery on the view, never on the
+    // normalized server records that future deltas can reference.
+    const normalized = snapshot.events.map((server) => ({
+      ...server,
+      server,
+      delivery: server.delivery ?? state.sessionDecisions.get(server.id)?.delivery ?? null,
+    }));
 
     if (!state.initialLoadDone) {
       for (const event of normalized) {
